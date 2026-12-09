@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Listarr</h1>
+{% if note %}<div class="err">{{ note }}</div>{% endif %}
+<p class="ok"><a href="/settings">API keys</a> for TMDB, OMDb (IMDb), TVDB and Trakt</p>
+
+{% if not signed_in %}
+<p class="sub">Connect your Plex account and Listarr adds every library on your server.</p>
+<form method="post" action="/plex/signin"><button>Sign in with Plex</button></form>
+<p class="ok">You'll get a link to approve Listarr on plex.tv. Your password never touches this app.</p>
+
+{% elif not linked %}
+<p class="sub">Signed in{% if user %} as {{ user }}{% endif %}. Choose the server to use.</p>
+{% if servers %}
+  {% for s in servers %}
+  <form class="card" method="post" action="/plex/server">
+    <h3>{{ s.name }}</h3>
+    <p class="ok">{{ "Your server" if s.owned else "Shared with you" }}</p>
+    <input type="hidden" name="server" value="{{ s.id }}">
+    <button>Use this server</button>
+  </form>
+  {% endfor %}
+{% elif not note %}
+  <p>No Plex servers were found on this account.</p>
+{% endif %}
+<form class="row" method="post" action="/plex/signout"><button class="plain">Sign out</button></form>
+
+{% else %}
+<p class="sub">Connected to <strong>{{ server_name }}</strong>{% if user %} as {{ user }}{% endif %}. Every library on the server is added automatically.</p>
+
+{% if sync.error %}<div class="err">The last sync didn't finish: {{ sync.error }}</div>{% endif %}
+{% for w in sync.warnings %}<div class="err">{{ w }}</div>{% endfor %}
+
+<form class="row" method="post" action="/sync">
+  <button id="sync-btn" {% if sync.running %}disabled{% endif %}>Sync now</button>
+  <span id="sync-status" class="ok" aria-live="polite">
+    {% if sync.running %}Syncing: {{ sync.message }}{% elif last_sync %}Last synced {{ last_sync }}{% else %}Not synced yet{% endif %}
+  </span>
+</form>
+
+{% if libraries %}
+<table>
+  <tr><th>Library</th><th>Type</th><th>Titles</th><th></th></tr>
+  {% for l in libraries %}
+  <tr>
+    <td>{{ l.title }}</td>
+    <td>{{ type_names.get(l.type, l.type) }}</td>
+    <td>{{ l.item_count }}</td>
+    <td>{% if l.type in browsable %}<a href="/library/{{ l.key }}">Browse</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% elif sync.running %}
+<p>Finding your libraries...</p>
+{% else %}
+<p>No libraries yet. Press Sync now.</p>
+{% endif %}
+
+<form class="row">
+  <button class="plain" formmethod="post" formaction="/plex/change-server">Change server</button>
+  <button class="plain" formmethod="post" formaction="/plex/signout">Sign out</button>
+</form>
+
+{% if sync.running %}
+<script>
+(function poll() {
+  setTimeout(async () => {
+    try {
+      const s = await (await fetch("/sync/status")).json();
+      if (!s.running) { location.reload(); return; }
+      document.getElementById("sync-status").textContent = "Syncing: " + s.message;
+    } catch (e) {}
+    poll();
+  }, 1500);
+})();
+</script>
+{% endif %}
+{% endif %}
+{% endblock %}

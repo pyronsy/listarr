@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Sign in with Plex</h1>
+<p class="sub">Open the link, approve Listarr on plex.tv, then come back. This page notices when you're done.</p>
+<p><a href="{{ auth_url }}" target="_blank" rel="noopener noreferrer"><button type="button">Open Plex sign-in</button></a></p>
+<p class="ok">Prefer another device? Open this address there:</p>
+<p class="ok" style="word-break:break-all"><code>{{ auth_url }}</code></p>
+<p id="state" class="ok" aria-live="polite">Waiting for you to approve...</p>
+<form id="again" method="post" action="/plex/cancel" hidden><button class="plain">Start over</button></form>
+<form method="post" action="/plex/cancel"><button class="plain">Cancel</button></form>
+<script>
+(function poll() {
+  setTimeout(async () => {
+    try {
+      const r = await (await fetch("/plex/status")).json();
+      if (r.state === "done" || r.state === "none") { location.href = "/"; return; }
+      if (r.state === "expired") {
+        document.getElementById("state").textContent = "That link expired.";
+        document.getElementById("again").hidden = false;
+        return;
+      }
+    } catch (e) {}
+    poll();
+  }, 2000);
+})();
+</script>
+{% endblock %}

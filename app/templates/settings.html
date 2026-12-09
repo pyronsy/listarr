@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>API keys</h1>
+<p class="sub">Add keys for the title databases. Each key is checked when you save it, and stored only in this app's data folder.</p>
+
+<div id="keys"></div>
+{% if note %}<div class="{{ 'err' if note_bad else 'card' }}" role="status">{{ note }}</div>{% endif %}
+
+{% for p in providers %}
+<section class="card">
+  <h3>{{ p.label }} {% if p.saved %}<span class="status-ok">&#10003; saved</span>{% else %}<span class="status-no">not set</span>{% endif %}</h3>
+  <p class="ok">{{ p.hint }}. <a href="{{ p.help }}" rel="noreferrer" target="_blank">Get a key</a></p>
+  <form class="row" method="post" action="/settings/keys/{{ p.id }}">
+    <input type="password" name="key" autocomplete="off" size="38" aria-label="{{ p.label }} key"
+           placeholder="{{ 'Saved. Paste a new one to replace it' if p.saved else 'Paste key' }}">
+    {% if p.pin_field %}<input type="password" name="pin" autocomplete="off" size="12" aria-label="{{ p.label }} PIN"
+           placeholder="{{ 'PIN saved' if p.pin_saved else 'PIN (optional)' }}">{% endif %}
+    <button>Save</button>
+  </form>
+  {% if p.saved %}
+  <form class="row">
+    <button class="plain" formmethod="post" formaction="/settings/keys/{{ p.id }}/test">Test saved key</button>
+    <button class="plain" formmethod="post" formaction="/settings/keys/{{ p.id }}/remove">Remove</button>
+  </form>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}
