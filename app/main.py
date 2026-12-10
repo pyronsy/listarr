@@ -1,8 +1,10 @@
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+import re
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import requests
 from starlette.applications import Starlette
@@ -12,13 +14,13 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
-from . import config, keys, plexsrv, plextv, store, sync
+from . import config, keys, plexsrv, plextv, search, store, sync
 
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.0.1"
+VERSION = "2.2.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -156,21 +158,250 @@ async def sync_status(request):
 
 # ---- Browse a library -----------------------------------------------------------------------
 
+BACK_OK = re.compile(r"^/(library/[^/?#\\]+|search)(\?[^#\\]*)?$")
+NOTE_KEYS = ("n", "c", "d", "to", "w")
+
+
+def clean_name(value) -> str:
+    return " ".join(str(value or "").split())[:100]
+
+
+def _with(url: str, **params) -> str:
+    """url with its note parameters replaced by the given ones."""
+    path, _, query = url.partition("?")
+    kept = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in NOTE_KEYS]
+    kept += [(k, str(v)) for k, v in params.items()]
+    return path + ("?" + urlencode(kept) if kept else "")
+
+
+def _int(value, default=0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def list_note(q) -> tuple:
+    """(text, is_error) for the result of an add-to-list action, built from fixed codes only."""
+    code, c, d = q.get("n", ""), _int(q.get("c")), _int(q.get("d"))
+    target = store.get_list(_int(q.get("to"), -1))
+    name = f'"{target["name"]}"' if target else "the list"
+    if code == "done":
+        text = f"Added {c} title{'' if c == 1 else 's'} to {name}."
+        w = _int(q.get("w"))
+        if w:
+            text += f" {w} {'is' if w == 1 else 'are'} not in your library yet and will join automatically when they arrive."
+        if d:
+            text += f" {d} {'was' if d == 1 else 'were'} already there."
+        return text, False
+    if code == "created":
+        return f"Created {name} and added {c} title{'' if c == 1 else 's'}.", False
+    if code == "n":
+        return "Tick at least one title first.", True
+    if code == "name":
+        return "Give the new list a name.", True
+    if code == "nolist":
+        return "That list no longer exists.", True
+    return "", False
+
+
 async def library_page(request):
     key = request.path_params["key"]
     lib = store.library(key)
     if not lib or lib["type"] not in sync.BROWSABLE:
         return go("/")
-    q = request.query_params.get("q", "").strip()[:100]
-    try:
-        page = max(1, int(request.query_params.get("page", "1")))
-    except ValueError:
-        page = 1
-    total = store.count_titles(key, q)
+    qp = request.query_params
+    q = qp.get("q", "").strip()[:100]
+    all_lists = store.lists()
+    flt = qp.get("list", "")
+    if flt != "none" and not (flt.isdigit() and any(str(l["id"]) == flt for l in all_lists)):
+        flt = ""
+    page = max(1, _int(qp.get("page"), 1))
+    total = store.count_titles(key, q, flt)
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(page, pages)
-    rows = store.titles(key, q, (page - 1) * PAGE_SIZE, PAGE_SIZE)
-    return render(request, "library.html", lib=lib, rows=rows, q=q, page=page, pages=pages, total=total)
+    rows = store.titles(key, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt)
+    member = store.memberships(key, [r["rating_key"] for r in rows])
+    for r in rows:
+        r["lists"] = member.get(r["rating_key"], [])
+
+    def link(n):
+        params = {k: v for k, v in (("q", q), ("list", flt)) if v}
+        if n > 1:
+            params["page"] = n
+        return f"/library/{key}" + ("?" + urlencode(params) if params else "")
+
+    note, note_bad = list_note(qp)
+    flt_name = next((l["name"] for l in all_lists if str(l["id"]) == flt), "")
+    return render(request, "library.html", lib=lib, rows=rows, q=q, page=page, pages=pages, total=total,
+                  lists=all_lists, flt=flt, flt_name=flt_name, back=link(page),
+                  prev_url=link(page - 1), next_url=link(page + 1), note=note, note_bad=note_bad)
+
+
+async def lists_add(request):
+    """Add the ticked titles to an existing list, or to a new list made on the spot."""
+    form = await request.form()
+    back = str(form.get("back", ""))
+    if not BACK_OK.match(back):
+        back = "/"
+    key = str(form.get("library", ""))
+    lib = store.library(key)
+    if not lib or lib["type"] not in sync.BROWSABLE:
+        return go(back)
+    items = [str(i) for i in form.getlist("item")]
+    if not items:
+        return go(_with(back, n="n"))
+    target = str(form.get("target", ""))
+    created = False
+    if target == "new":
+        name = clean_name(form.get("new_name"))
+        if not name:
+            return go(_with(back, n="name"))
+        list_id, created = store.create_list(name)
+    else:
+        list_id = _int(target, -1)
+        if not store.get_list(list_id):
+            return go(_with(back, n="nolist"))
+    added, already = store.add_to_list(list_id, key, items)
+    return go(_with(back, n="created" if created and not already else "done", c=added, d=already, to=list_id))
+
+
+# ---- Search the title databases ----------------------------------------------------------------
+
+async def search_page(request):
+    qp = request.query_params
+    providers = search.available()
+    ids = [p["id"] for p in providers]
+    source = qp.get("source") if qp.get("source") in ids else (ids[0] if ids else "")
+    kind = qp.get("kind") if qp.get("kind") in ("movie", "show") else "all"
+    q = " ".join(qp.get("q", "").split())[:100]
+    results, error, matches = [], "", {}
+    if q and source:
+        try:
+            results = await asyncio.to_thread(search.run, source, q, kind)
+        except search.SearchError as e:
+            error = str(e)
+        except Exception:
+            error = "The search failed. Try again."
+        matches = store.library_matches(results)
+        for n, r in enumerate(results):
+            r["json"] = json.dumps(r)
+            r["library"] = matches.get(n)
+    params = {k: v for k, v in (("q", q), ("source", source), ("kind", kind if kind != "all" else "")) if v}
+    back = "/search" + ("?" + urlencode(params) if params else "")
+    note, note_bad = list_note(qp)
+    return render(request, "search.html", providers=providers, source=source, kind=kind, q=q, results=results,
+                  error=error, lists=store.lists(), back=back, note=note, note_bad=note_bad)
+
+
+async def lists_add_external(request):
+    """Add ticked search results to a list. Titles not in the library are kept until they arrive."""
+    form = await request.form()
+    back = str(form.get("back", ""))
+    if not BACK_OK.match(back):
+        back = "/search"
+    items = []
+    for raw in form.getlist("item")[:50]:
+        try:
+            item = search.clean_item(json.loads(str(raw)))
+        except ValueError:
+            item = None
+        if item:
+            items.append(item)
+    if not items:
+        return go(_with(back, n="n"))
+    target = str(form.get("target", ""))
+    created = False
+    if target == "new":
+        name = clean_name(form.get("new_name"))
+        if not name:
+            return go(_with(back, n="name"))
+        list_id, created = store.create_list(name)
+    else:
+        list_id = _int(target, -1)
+        if not store.get_list(list_id):
+            return go(_with(back, n="nolist"))
+    added = already = waiting = 0
+    for item in items:
+        if not store.library_matches([item]):
+            item = await asyncio.to_thread(search.enrich, item)
+        where, new = store.add_external(list_id, item)
+        if new:
+            added += 1
+            waiting += where == "wanted"
+        else:
+            already += 1
+    return go(_with(back, n="created" if created and not already else "done", c=added, d=already, w=waiting, to=list_id))
+
+
+# ---- Lists --------------------------------------------------------------------------------------
+
+LIST_NOTES = {
+    "created": ("List created.", False),
+    "exists": ("A list with that name already exists.", True),
+    "name": ("Give the list a name.", True),
+    "renamed": ("List renamed.", False),
+    "removed": ("Removed from the list.", False),
+    "deleted": ("List deleted.", False),
+}
+
+
+async def lists_page(request):
+    note, bad = LIST_NOTES.get(request.query_params.get("n", ""), ("", False))
+    return render(request, "lists.html", lists=store.lists(), note=note, note_bad=bad)
+
+
+async def lists_create(request):
+    form = await request.form()
+    name = clean_name(form.get("name"))
+    if not name:
+        return go("/lists?n=name")
+    list_id, created = store.create_list(name, clean_name(form.get("description")))
+    return go("/lists?n=created" if created else "/lists?n=exists")
+
+
+async def list_detail(request):
+    list_id = request.path_params["list_id"]
+    lst = store.get_list(list_id)
+    if not lst:
+        return go("/lists")
+    total = store.count_list(list_id)
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(1, _int(request.query_params.get("page"), 1)), pages)
+    rows = store.list_titles(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE)
+    note, bad = LIST_NOTES.get(request.query_params.get("n", ""), ("", False))
+    wanted = store.list_wanted(list_id)
+    return render(request, "list_detail.html", lst=lst, rows=rows, total=total + len(wanted), page=page, pages=pages,
+                  wanted=wanted, note=note, note_bad=bad)
+
+
+async def list_rename(request):
+    list_id = request.path_params["list_id"]
+    if not store.get_list(list_id):
+        return go("/lists")
+    form = await request.form()
+    name = clean_name(form.get("name"))
+    if not name:
+        return go(f"/lists/{list_id}?n=name")
+    ok = store.rename_list(list_id, name, clean_name(form.get("description")))
+    return go(f"/lists/{list_id}?n=" + ("renamed" if ok else "exists"))
+
+
+async def list_delete(request):
+    store.delete_list(request.path_params["list_id"])
+    return go("/lists?n=deleted")
+
+
+async def list_remove(request):
+    list_id = request.path_params["list_id"]
+    form = await request.form()
+    store.remove_wanted(list_id, [_int(str(p)[2:]) for p in form.getlist("item") if str(p).startswith("w:")])
+    for pair in form.getlist("item"):  # "library_key|rating_key"
+        lib_key, _, rating_key = str(pair).partition("|")
+        if rating_key:
+            store.remove_from_list(list_id, lib_key, [rating_key])
+    page = _int(form.get("page"), 1)
+    return go(f"/lists/{list_id}?n=removed&page={page}")
 
 
 async def poster(request):
@@ -293,6 +524,15 @@ app = Starlette(
         Route("/sync", sync_now, methods=P),
         Route("/sync/status", sync_status),
         Route("/library/{key}", library_page),
+        Route("/search", search_page),
+        Route("/lists/add", lists_add, methods=P),
+        Route("/lists/add-external", lists_add_external, methods=P),
+        Route("/lists", lists_page),
+        Route("/lists/create", lists_create, methods=P),
+        Route("/lists/{list_id:int}", list_detail),
+        Route("/lists/{list_id:int}/rename", list_rename, methods=P),
+        Route("/lists/{list_id:int}/delete", list_delete, methods=P),
+        Route("/lists/{list_id:int}/remove", list_remove, methods=P),
         Route("/poster/{rating_key:int}", poster),
         Route("/settings", settings_page),
         Route("/settings/keys/{provider}", key_save, methods=P),

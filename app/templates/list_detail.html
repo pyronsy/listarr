@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="ok"><a href="/lists">&larr; Lists</a></p>
+<h1>{{ lst.name }}</h1>
+<p class="sub">{{ total }} title{{ "" if total == 1 else "s" }}{% if lst.description %} &middot; {{ lst.description }}{% endif %}</p>
+{% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
+
+{% if rows or wanted %}
+<form method="post" action="/lists/{{ lst.id }}/remove">
+<input type="hidden" name="page" value="{{ page }}">
+<table>
+  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Library</th></tr>
+  {% for r in rows %}
+  <tr>
+    <td class="check"><input type="checkbox" name="item" value="{{ r.library_key }}|{{ r.rating_key }}" aria-label="Select {{ r.title or 'unavailable title' }}"></td>
+    <td>{% if r.thumb %}<img class="thumb" src="/poster/{{ r.rating_key }}" alt="" loading="lazy">{% endif %}</td>
+    {% if r.title %}
+    <td>{{ r.title }}</td><td>{{ r.year or "" }}</td>
+    {% else %}
+    <td class="ok" colspan="2">No longer on the server</td>
+    {% endif %}
+    <td class="ok">{{ r.library_title or "" }}</td>
+  </tr>
+  {% endfor %}
+  {% for w in wanted %}
+  <tr>
+    <td class="check"><input type="checkbox" name="item" value="w:{{ w.id }}" aria-label="Select {{ w.title }}"></td>
+    <td>{% if w.poster %}<img class="thumb" src="{{ w.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
+    <td>{{ w.title }}<div class="ok">Not in your library yet &mdash; joins this list when it arrives</div></td>
+    <td>{{ w.year or "" }}</td>
+    <td class="ok">{{ "TV shows" if w.kind == "show" else "Movies" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="row"><button class="plain">Remove ticked from list</button></p>
+</form>
+{% if pages > 1 %}
+<p class="row ok">
+  {% if page > 1 %}<a href="/lists/{{ lst.id }}?page={{ page - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="/lists/{{ lst.id }}?page={{ page + 1 }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% else %}
+<p>Nothing in this list yet. Open a library and tick titles, or use Search to add titles you don't have yet.</p>
+{% endif %}
+
+<h2>Rename</h2>
+<form class="row" method="post" action="/lists/{{ lst.id }}/rename">
+  <input name="name" value="{{ lst.name }}" maxlength="100" aria-label="List name" required>
+  <input name="description" value="{{ lst.description }}" maxlength="100" placeholder="Description" aria-label="Description">
+  <button>Save</button>
+</form>
+<form method="post" action="/lists/{{ lst.id }}/delete" onsubmit="return confirm('Delete this list? The titles stay in your libraries.')">
+  <button class="plain">Delete list</button>
+</form>
+{% endblock %}

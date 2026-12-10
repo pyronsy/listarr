@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Lists</h1>
+<p class="sub">Group titles from your libraries. A title can be in several lists.</p>
+{% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
+
+<form class="row" method="post" action="/lists/create">
+  <input name="name" maxlength="100" placeholder="New list name" aria-label="New list name" required>
+  <input name="description" maxlength="100" placeholder="Description (optional)" aria-label="Description">
+  <button>Create list</button>
+</form>
+
+{% if lists %}
+<table>
+  <tr><th>List</th><th>Titles</th></tr>
+  {% for l in lists %}
+  <tr>
+    <td><a href="/lists/{{ l.id }}">{{ l.name }}</a>{% if l.description %}<div class="ok">{{ l.description }}</div>{% endif %}</td>
+    <td>{{ l.item_count }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No lists yet. Create one above, or from any library page.</p>
+{% endif %}
+{% endblock %}

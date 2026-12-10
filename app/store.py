@@ -19,6 +19,24 @@ CREATE TABLE IF NOT EXISTS titles (
 );
 CREATE INDEX IF NOT EXISTS titles_by_name ON titles (library_key, title COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS titles_by_rating_key ON titles (rating_key);
+CREATE TABLE IF NOT EXISTS lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    description TEXT NOT NULL DEFAULT '', created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS list_items (
+    list_id INTEGER NOT NULL, library_key TEXT NOT NULL, rating_key TEXT NOT NULL, added_at TEXT,
+    PRIMARY KEY (list_id, library_key, rating_key)
+);
+CREATE INDEX IF NOT EXISTS list_items_by_title ON list_items (library_key, rating_key);
+CREATE TABLE IF NOT EXISTS wanted (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, year INTEGER,
+    overview TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
+    imdb_id TEXT NOT NULL DEFAULT '', tmdb_id TEXT NOT NULL DEFAULT '', tvdb_id TEXT NOT NULL DEFAULT '', added_at TEXT
+);
+CREATE TABLE IF NOT EXISTS list_wanted (
+    list_id INTEGER NOT NULL, wanted_id INTEGER NOT NULL, added_at TEXT,
+    PRIMARY KEY (list_id, wanted_id)
+);
 """
 
 
@@ -92,23 +110,251 @@ def _like(q: str) -> str:
     return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def titles(key: str, q: str = "", offset: int = 0, limit: int = 60) -> list:
+def _filter(list_filter: str):
+    """SQL for 'in this list' or 'in no list at all'. Titles are aliased as t."""
+    if list_filter == "none":
+        return (" AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.library_key = t.library_key "
+                "AND li.rating_key = t.rating_key)"), []
+    if list_filter.isdigit():
+        return (" AND EXISTS (SELECT 1 FROM list_items li WHERE li.library_key = t.library_key "
+                "AND li.rating_key = t.rating_key AND li.list_id = ?)"), [int(list_filter)]
+    return "", []
+
+
+def titles(key: str, q: str = "", offset: int = 0, limit: int = 60, list_filter: str = "") -> list:
+    extra, args = _filter(list_filter)
     with db() as c:
         rows = c.execute(
-            "SELECT * FROM titles WHERE library_key = ? AND title LIKE ? ESCAPE '\\' "
-            "ORDER BY title COLLATE NOCASE LIMIT ? OFFSET ?",
-            (key, _like(q), limit, offset),
+            "SELECT t.* FROM titles t WHERE t.library_key = ? AND t.title LIKE ? ESCAPE '\\'" + extra +
+            " ORDER BY t.title COLLATE NOCASE LIMIT ? OFFSET ?",
+            [key, _like(q), *args, limit, offset],
         )
         return [dict(r) for r in rows]
 
 
-def count_titles(key: str, q: str = "") -> int:
+def count_titles(key: str, q: str = "", list_filter: str = "") -> int:
+    extra, args = _filter(list_filter)
     with db() as c:
-        return c.execute("SELECT COUNT(*) FROM titles WHERE library_key = ? AND title LIKE ? ESCAPE '\\'",
-                         (key, _like(q))).fetchone()[0]
+        return c.execute(
+            "SELECT COUNT(*) FROM titles t WHERE t.library_key = ? AND t.title LIKE ? ESCAPE '\\'" + extra,
+            [key, _like(q), *args],
+        ).fetchone()[0]
+
+
+# ---- lists ---------------------------------------------------------------------
+
+def lists() -> list:
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT l.id, l.name, l.description, COUNT(li.rating_key) + "
+            "(SELECT COUNT(*) FROM list_wanted lw WHERE lw.list_id = l.id) AS item_count FROM lists l "
+            "LEFT JOIN list_items li ON li.list_id = l.id GROUP BY l.id ORDER BY l.name COLLATE NOCASE")]
+
+
+def get_list(list_id: int):
+    with db() as c:
+        row = c.execute("SELECT id, name, description FROM lists WHERE id = ?", (list_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def create_list(name: str, description: str = ""):
+    """Returns (id, created). A list that already has this name (any capitalisation) is reused."""
+    with db() as c:
+        row = c.execute("SELECT id FROM lists WHERE name = ?", (name,)).fetchone()
+        if row:
+            return row["id"], False
+        cur = c.execute("INSERT INTO lists (name, description, created_at) VALUES (?,?,datetime('now'))", (name, description))
+        return cur.lastrowid, True
+
+
+def rename_list(list_id: int, name: str, description=None) -> bool:
+    try:
+        with db() as c:
+            if description is None:
+                c.execute("UPDATE lists SET name = ? WHERE id = ?", (name, list_id))
+            else:
+                c.execute("UPDATE lists SET name = ?, description = ? WHERE id = ?", (name, description, list_id))
+        return True
+    except sqlite3.IntegrityError:  # another list already has that name
+        return False
+
+
+def delete_list(list_id: int):
+    with db() as c:
+        c.execute("DELETE FROM list_items WHERE list_id = ?", (list_id,))
+        c.execute("DELETE FROM list_wanted WHERE list_id = ?", (list_id,))
+        c.execute("DELETE FROM lists WHERE id = ?", (list_id,))
+        _drop_orphans(c)
+
+
+def add_to_list(list_id: int, library_key: str, rating_keys) -> tuple:
+    """Add titles to a list. Only titles that really exist in that library are added. Returns (added, already_there)."""
+    keys = list(dict.fromkeys(str(k) for k in rating_keys))[:500]
+    if not keys:
+        return 0, 0
+    marks = ",".join("?" * len(keys))
+    with db() as c:
+        valid = [r["rating_key"] for r in c.execute(
+            f"SELECT rating_key FROM titles WHERE library_key = ? AND rating_key IN ({marks})", [library_key, *keys])]
+        added = 0
+        for rk in valid:
+            added += c.execute(
+                "INSERT OR IGNORE INTO list_items (list_id, library_key, rating_key, added_at) VALUES (?,?,?,datetime('now'))",
+                (list_id, library_key, rk)).rowcount
+        return added, len(valid) - added
+
+
+def remove_from_list(list_id: int, library_key: str, rating_keys) -> int:
+    keys = list(dict.fromkeys(str(k) for k in rating_keys))[:500]
+    if not keys:
+        return 0
+    marks = ",".join("?" * len(keys))
+    with db() as c:
+        return c.execute(
+            f"DELETE FROM list_items WHERE list_id = ? AND library_key = ? AND rating_key IN ({marks})",
+            [list_id, library_key, *keys]).rowcount
+
+
+def count_list(list_id: int) -> int:
+    with db() as c:
+        return c.execute("SELECT COUNT(*) FROM list_items WHERE list_id = ?", (list_id,)).fetchone()[0]
+
+
+def list_titles(list_id: int, offset: int = 0, limit: int = 60) -> list:
+    """The titles in a list. Titles that have left the server still show (title is None) so they can be removed."""
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT li.library_key, li.rating_key, t.title, t.year, t.thumb, t.imdb_id, t.tmdb_id, t.tvdb_id, "
+            "lb.title AS library_title, lb.type AS library_type "
+            "FROM list_items li "
+            "LEFT JOIN titles t ON t.library_key = li.library_key AND t.rating_key = li.rating_key "
+            "LEFT JOIN libraries lb ON lb.key = li.library_key "
+            "WHERE li.list_id = ? ORDER BY (t.title IS NULL), t.title COLLATE NOCASE LIMIT ? OFFSET ?",
+            (list_id, limit, offset))]
+
+
+def memberships(library_key: str, rating_keys) -> dict:
+    """rating_key -> the lists that title is in."""
+    keys = [str(k) for k in rating_keys]
+    if not keys:
+        return {}
+    marks = ",".join("?" * len(keys))
+    out: dict = {}
+    with db() as c:
+        for r in c.execute(
+            f"SELECT li.rating_key, l.id, l.name FROM list_items li JOIN lists l ON l.id = li.list_id "
+            f"WHERE li.library_key = ? AND li.rating_key IN ({marks}) ORDER BY l.name COLLATE NOCASE",
+            [library_key, *keys]):
+            out.setdefault(r["rating_key"], []).append({"id": r["id"], "name": r["name"]})
+    return out
+
+
+def clear_memberships():
+    """Forget which titles are in which lists (the lists themselves stay). Used when a different server is linked."""
+    with db() as c:
+        c.execute("DELETE FROM list_items")
 
 
 def thumb_for(rating_key: str) -> str:
     with db() as c:
         row = c.execute("SELECT thumb FROM titles WHERE rating_key = ? AND thumb != '' LIMIT 1", (rating_key,)).fetchone()
         return row["thumb"] if row else ""
+
+
+# ---- titles that aren't in the library yet ---------------------------------------------------------
+
+_ID_FIELDS = ("imdb_id", "tmdb_id", "tvdb_id")
+
+
+def _ids_clause(item, table_alias=""):
+    parts, args = [], []
+    for f in _ID_FIELDS:
+        if item[f]:
+            parts.append(f"{table_alias}{f} = ?")
+            args.append(item[f])
+    return (" OR ".join(parts), args) if parts else ("0", [])
+
+
+def _match_library(c, item):
+    cond, args = _ids_clause(item)
+    return c.execute(f"SELECT library_key, rating_key FROM titles WHERE kind = ? AND ({cond}) "
+                     "ORDER BY library_key, rating_key LIMIT 1", [item["kind"], *args]).fetchone()
+
+
+def library_matches(items) -> dict:
+    """index in items -> {library_key, rating_key, title} for results that are already in a library."""
+    out = {}
+    with db() as c:
+        for n, item in enumerate(items):
+            cond, args = _ids_clause(item, "t.")
+            row = c.execute(
+                f"SELECT t.library_key, t.rating_key, t.title FROM titles t WHERE t.kind = ? AND ({cond}) "
+                "ORDER BY t.library_key, t.rating_key LIMIT 1", [item["kind"], *args]).fetchone()
+            if row:
+                out[n] = dict(row)
+    return out
+
+
+def _drop_orphans(c):
+    c.execute("DELETE FROM wanted WHERE id NOT IN (SELECT wanted_id FROM list_wanted)")
+
+
+def add_external(list_id: int, item: dict) -> tuple:
+    """Put a title from a search on a list. Returns ('library' | 'wanted', newly_added).
+    A title that is already in the library goes on the list as the library title itself."""
+    with db() as c:
+        m = _match_library(c, item)
+        if m:
+            n = c.execute("INSERT OR IGNORE INTO list_items (list_id, library_key, rating_key, added_at) "
+                          "VALUES (?,?,?,datetime('now'))", (list_id, m["library_key"], m["rating_key"])).rowcount
+            return "library", bool(n)
+        cond, args = _ids_clause(item)
+        row = c.execute(f"SELECT id FROM wanted WHERE kind = ? AND ({cond}) LIMIT 1", [item["kind"], *args]).fetchone()
+        if row:
+            wid = row["id"]
+            for f in (*_ID_FIELDS, "overview", "poster"):  # keep what we knew, fill in what's new
+                c.execute(f"UPDATE wanted SET {f} = ? WHERE id = ? AND {f} = ''", (item[f], wid))
+        else:
+            wid = c.execute(
+                "INSERT INTO wanted (kind, title, year, overview, poster, source, imdb_id, tmdb_id, tvdb_id, added_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))",
+                (item["kind"], item["title"], item["year"], item["overview"], item["poster"], item["source"],
+                 item["imdb_id"], item["tmdb_id"], item["tvdb_id"])).lastrowid
+        n = c.execute("INSERT OR IGNORE INTO list_wanted (list_id, wanted_id, added_at) VALUES (?,?,datetime('now'))",
+                      (list_id, wid)).rowcount
+        return "wanted", bool(n)
+
+
+def list_wanted(list_id: int) -> list:
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT w.* FROM wanted w JOIN list_wanted lw ON lw.wanted_id = w.id WHERE lw.list_id = ? "
+            "ORDER BY w.title COLLATE NOCASE", (list_id,))]
+
+
+def remove_wanted(list_id: int, wanted_ids) -> int:
+    ids = [int(i) for i in wanted_ids]
+    if not ids:
+        return 0
+    marks = ",".join("?" * len(ids))
+    with db() as c:
+        n = c.execute(f"DELETE FROM list_wanted WHERE list_id = ? AND wanted_id IN ({marks})", [list_id, *ids]).rowcount
+        _drop_orphans(c)
+        return n
+
+
+def reconcile() -> int:
+    """Wanted titles that have now reached the library become real list entries. Returns how many arrived."""
+    arrived = 0
+    with db() as c:
+        for w in c.execute("SELECT * FROM wanted").fetchall():
+            m = _match_library(c, w)
+            if not m:
+                continue
+            for lw in c.execute("SELECT list_id FROM list_wanted WHERE wanted_id = ?", (w["id"],)).fetchall():
+                c.execute("INSERT OR IGNORE INTO list_items (list_id, library_key, rating_key, added_at) "
+                          "VALUES (?,?,?,datetime('now'))", (lw["list_id"], m["library_key"], m["rating_key"]))
+            c.execute("DELETE FROM list_wanted WHERE wanted_id = ?", (w["id"],))
+            c.execute("DELETE FROM wanted WHERE id = ?", (w["id"],))
+            arrived += 1
+    return arrived

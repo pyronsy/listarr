@@ -21,6 +21,16 @@ Update later with `docker compose pull && docker compose up -d`.
 - **All libraries, automatically.** Movies, TV, music and photo libraries are all added and counted.
   Movie and TV titles are copied into a local database with their IMDb, TMDB and TVDB IDs, and can be
   browsed with posters. New libraries appear on the next sync.
+- **Lists.** Create lists on the Lists page, or from any library page: tick titles, pick a list in the
+  dropdown (or choose "+ Create new list…") and press Add. A title can be in several lists. Filter a library
+  by one list, or by "Not in any list". Lists are kept in `./data` and survive syncs; they're tied to
+  Plex's own title IDs, so if Plex rebuilds a library with new IDs, those entries show as "No longer on the
+  server" and can be removed. Linking a different Plex server empties the lists but keeps their names.
+- **Search.** The Search page looks up movies and TV shows in TMDB, IMDb (through OMDb), TVDB or Trakt,
+  using the keys you saved. Tick results and add them to a list. A title that is already in Plex goes on the
+  list as your library copy. One that isn't is kept in the local database as "Not in your library yet", and
+  the next sync moves it into the same lists as a real title as soon as Plex has it (matched on IMDb, TMDB
+  or TVDB ID). Searching needs at least one key; TMDB gives the best IDs for matching.
 - **API keys.** Add keys on the API keys page. Each is checked against its service when you save it, and
   can be re-tested or removed later.
 - **Sync.** Press **Sync now**, or set `SYNC_INTERVAL_MINUTES` for automatic syncs. If your server's address

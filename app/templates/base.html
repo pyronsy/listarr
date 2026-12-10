@@ -34,12 +34,17 @@ a{color:var(--accent)}
 .card h3{margin:0 0 4px;font-size:1.05rem}
 .status-ok{color:var(--accent)}
 .status-no{color:var(--muted)}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:10px;padding:0 8px;margin:0 4px 2px 0;font-size:.8rem;text-decoration:none;white-space:nowrap}
+.toolbar{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin:14px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+td.check,th.check{width:28px;padding-right:0}
+.badge{color:var(--accent);font-size:.85rem}
+.good{border-left:3px solid var(--accent);padding:8px 12px;background:var(--card);margin:16px 0}
 </style>
 </head>
 <body>
 <header>
 <a class="brand" href="/">Listarr</a>
-<nav><a href="/">Home</a><a href="/settings">API keys</a></nav>
+<nav><a href="/">Home</a><a href="/search">Search</a><a href="/lists">Lists</a><a href="/settings">API keys</a></nav>
 </header>
 <main>{% block content %}{% endblock %}</main>
 <footer class="ok" style="text-align:center;padding:0 0 24px">Listarr {{ version }}</footer>

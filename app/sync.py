@@ -7,7 +7,7 @@ from . import config, plexsrv, plextv, store
 
 BROWSABLE = ("movie", "show")  # libraries whose titles are copied; every other type is still added and counted
 
-state = {"running": False, "message": "", "error": None, "warnings": []}
+state = {"running": False, "message": "", "error": None, "warnings": [], "matched": 0}
 _lock = threading.Lock()
 
 
@@ -31,8 +31,12 @@ def link_server(server: dict) -> bool:
     url = plextv.pick_connection(server["connections"], server["token"], config.client_id())
     if not url:
         return False
-    if config.load().get("plex_server_id") != server["id"]:
+    cfg = config.load()
+    if cfg.get("plex_server_id") != server["id"]:
         store.clear_all()  # a different server: don't mix its libraries with the old ones
+    if cfg.get("lists_server_id") not in (None, server["id"]):
+        store.clear_memberships()  # list contents point at the old server's titles; the lists themselves stay
+    config.update(lists_server_id=server["id"])
     config.update(plex_server_id=server["id"], plex_server_name=server["name"],
                   plex_url=url, plex_server_token=server["token"])
     return True
@@ -59,7 +63,7 @@ def _say(message: str):
 
 
 def _run():
-    warnings = []
+    warnings, matched = [], 0
     try:
         cid = config.client_id()
         _say("Connecting to Plex")
@@ -81,6 +85,7 @@ def _run():
             except Exception as e:  # one unreadable library shouldn't stop the others
                 store.save_library(lib, n, stamp=stamp)
                 warnings.append(f"{lib['title']}: {scrub(e)}")
+        matched = store.reconcile()  # wanted titles that have now arrived join their lists as real titles
         config.update(last_sync=stamp)
         with _lock:
             state["error"] = None
@@ -89,7 +94,7 @@ def _run():
             state["error"] = scrub(e)
     finally:
         with _lock:
-            state.update(running=False, message="", warnings=warnings)
+            state.update(running=False, message="", warnings=warnings, matched=matched)
 
 
 def start() -> bool:
