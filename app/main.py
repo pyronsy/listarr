@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.2.1"
+VERSION = "2.4.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -205,11 +205,40 @@ def list_note(q) -> tuple:
     return "", False
 
 
-async def library_page(request):
-    key = request.path_params["key"]
-    lib = store.library(key)
-    if not lib or lib["type"] not in sync.BROWSABLE:
+def browsable_libraries() -> list:
+    return [l for l in store.libraries() if l["type"] in sync.BROWSABLE]
+
+
+def library_path(keys, everything) -> str:
+    """The address part for a set of libraries: 'all', or the keys joined by commas."""
+    have = {l["key"] for l in everything}
+    keys = [k for k in dict.fromkeys(keys) if k in have]
+    return "all" if set(keys) == have else ",".join(keys)
+
+
+async def library_select(request):
+    """The library selector: send the ticked libraries (and the current search/filter) to the library page."""
+    qp = request.query_params
+    path = library_path(qp.getlist("lib"), browsable_libraries())
+    if not path:
         return go("/")
+    params = {k: qp.get(k, "").strip()[:100] for k in ("q", "list") if qp.get(k, "").strip()}
+    return go(f"/library/{path}" + ("?" + urlencode(params) if params else ""))
+
+
+async def library_page(request):
+    everything = browsable_libraries()
+    raw = request.path_params["key"]
+    chosen = [l for l in everything if raw == "all" or l["key"] in raw.split(",")]
+    if not chosen:
+        return go("/")
+    keys = [l["key"] for l in chosen]
+    path = library_path(keys, everything)
+    if path != raw:                       # tidy addresses: unknown keys dropped, "all" spelled the same way
+        return go(f"/library/{path}" + ("?" + request.url.query if request.url.query else ""))
+    names = {l["key"]: l["title"] for l in everything}
+    lib = {"key": path, "title": "All libraries" if path == "all" else " + ".join(l["title"] for l in chosen)}
+    multi = len(keys) > 1
     qp = request.query_params
     q = qp.get("q", "").strip()[:100]
     all_lists = store.lists()
@@ -217,23 +246,25 @@ async def library_page(request):
     if flt != "none" and not (flt.isdigit() and any(str(l["id"]) == flt for l in all_lists)):
         flt = ""
     page = max(1, _int(qp.get("page"), 1))
-    total = store.count_titles(key, q, flt)
+    total = store.count_titles(keys, q, flt)
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(page, pages)
-    rows = store.titles(key, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt)
-    member = store.memberships(key, [r["rating_key"] for r in rows])
+    rows = store.titles(keys, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt)
+    member = store.memberships_for([(r["library_key"], r["rating_key"]) for r in rows])
     for r in rows:
-        r["lists"] = member.get(r["rating_key"], [])
+        r["lists"] = member.get((r["library_key"], r["rating_key"]), [])
+        r["library_title"] = names.get(r["library_key"], "")
 
     def link(n):
         params = {k: v for k, v in (("q", q), ("list", flt)) if v}
         if n > 1:
             params["page"] = n
-        return f"/library/{key}" + ("?" + urlencode(params) if params else "")
+        return f"/library/{path}" + ("?" + urlencode(params) if params else "")
 
     note, note_bad = list_note(qp)
     flt_name = next((l["name"] for l in all_lists if str(l["id"]) == flt), "")
-    return render(request, "library.html", lib=lib, rows=rows, q=q, page=page, pages=pages, total=total,
+    return render(request, "library.html", lib=lib, multi=multi, everything=everything, selected=set(keys),
+                  all_selected=path == "all", rows=rows, q=q, page=page, pages=pages, total=total,
                   lists=all_lists, flt=flt, flt_name=flt_name, back=link(page),
                   prev_url=link(page - 1), next_url=link(page + 1), note=note, note_bad=note_bad)
 
@@ -244,13 +275,19 @@ async def lists_add(request):
     back = str(form.get("back", ""))
     if not BACK_OK.match(back):
         back = "/"
-    key = str(form.get("library", ""))
-    lib = store.library(key)
-    if not lib or lib["type"] not in sync.BROWSABLE:
-        return go(back)
-    items = [str(i) for i in form.getlist("item")]
-    if not items:
+    ok = {l["key"] for l in browsable_libraries()}
+    default = str(form.get("library", ""))
+    by_lib: dict = {}
+    for i in form.getlist("item"):  # "library|title", or just "title" with a single library field
+        lib_key, sep, rating = str(i).partition("|")
+        if not sep:
+            lib_key, rating = default, str(i)
+        if lib_key in ok and rating:
+            by_lib.setdefault(lib_key, []).append(rating)
+    if not form.getlist("item"):
         return go(_with(back, n="n"))
+    if not by_lib:  # the ticked titles belong to no library we can browse
+        return go(back)
     target = str(form.get("target", ""))
     created = False
     if target == "new":
@@ -262,7 +299,10 @@ async def lists_add(request):
         list_id = _int(target, -1)
         if not store.get_list(list_id):
             return go(_with(back, n="nolist"))
-    added, already = store.add_to_list(list_id, key, items)
+    added = already = 0
+    for lib_key, ratings in by_lib.items():
+        a, d = store.add_to_list(list_id, lib_key, ratings)
+        added, already = added + a, already + d
     return go(_with(back, n="created" if created and not already else "done", c=added, d=already, to=list_id))
 
 
@@ -284,9 +324,11 @@ async def search_page(request):
         except Exception:
             error = "The search failed. Try again."
         matches = store.library_matches(results)
+        on_lists = store.lists_for(results)
         for n, r in enumerate(results):
             r["json"] = json.dumps(r)
             r["library"] = matches.get(n)
+            r["lists"] = on_lists.get(n, [])
     params = {k: v for k, v in (("q", q), ("source", source), ("kind", kind if kind != "all" else "")) if v}
     back = "/search" + ("?" + urlencode(params) if params else "")
     note, note_bad = list_note(qp)
@@ -523,6 +565,7 @@ app = Starlette(
         Route("/plex/signout", plex_signout, methods=P),
         Route("/sync", sync_now, methods=P),
         Route("/sync/status", sync_status),
+        Route("/library-select", library_select),
         Route("/library/{key}", library_page),
         Route("/search", search_page),
         Route("/lists/add", lists_add, methods=P),

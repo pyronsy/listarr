@@ -131,23 +131,32 @@ def _filter(list_filter: str):
     return "", []
 
 
-def titles(key: str, q: str = "", offset: int = 0, limit: int = 60, list_filter: str = "") -> list:
+def _libs(key) -> tuple:
+    """SQL and arguments for one library key or a list of them."""
+    keys = [key] if isinstance(key, str) else list(key)
+    return "t.library_key IN (" + ",".join("?" * len(keys)) + ")", keys
+
+
+def titles(key, q: str = "", offset: int = 0, limit: int = 60, list_filter: str = "") -> list:
+    """Titles of one library (key) or several (a list of keys), by name."""
     extra, args = _filter(list_filter)
+    libs, lib_args = _libs(key)
     with db() as c:
         rows = c.execute(
-            "SELECT t.* FROM titles t WHERE t.library_key = ? AND t.title LIKE ? ESCAPE '\\'" + extra +
-            " ORDER BY t.title COLLATE NOCASE LIMIT ? OFFSET ?",
-            [key, _like(q), *args, limit, offset],
+            f"SELECT t.* FROM titles t WHERE {libs} AND t.title LIKE ? ESCAPE '\\'" + extra +
+            " ORDER BY t.title COLLATE NOCASE, t.library_key, t.rating_key LIMIT ? OFFSET ?",
+            [*lib_args, _like(q), *args, limit, offset],
         )
         return [dict(r) for r in rows]
 
 
-def count_titles(key: str, q: str = "", list_filter: str = "") -> int:
+def count_titles(key, q: str = "", list_filter: str = "") -> int:
     extra, args = _filter(list_filter)
+    libs, lib_args = _libs(key)
     with db() as c:
         return c.execute(
-            "SELECT COUNT(*) FROM titles t WHERE t.library_key = ? AND t.title LIKE ? ESCAPE '\\'" + extra,
-            [key, _like(q), *args],
+            f"SELECT COUNT(*) FROM titles t WHERE {libs} AND t.title LIKE ? ESCAPE '\\'" + extra,
+            [*lib_args, _like(q), *args],
         ).fetchone()[0]
 
 
@@ -261,6 +270,15 @@ def memberships(library_key: str, rating_keys) -> dict:
     return out
 
 
+def memberships_for(pairs) -> dict:
+    """(library_key, rating_key) -> the lists that title is in, for titles from any libraries."""
+    out: dict = {}
+    for lib in {p[0] for p in pairs}:
+        for rk, ls in memberships(lib, [p[1] for p in pairs if p[0] == lib]).items():
+            out[(lib, rk)] = ls
+    return out
+
+
 def clear_memberships():
     """Forget which titles are in which lists (the lists themselves stay). Used when a different server is linked."""
     with db() as c:
@@ -370,3 +388,23 @@ def reconcile() -> int:
             c.execute("DELETE FROM wanted WHERE id = ?", (w["id"],))
             arrived += 1
     return arrived
+
+
+def lists_for(items) -> dict:
+    """index in items -> the lists that title is on (as a library title or as a saved, not-yet-arrived one)."""
+    out = {}
+    with db() as c:
+        for n, item in enumerate(items):
+            seen = {}
+            m = _match_library(c, item)
+            if m:
+                for r in c.execute("SELECT l.id, l.name FROM list_items li JOIN lists l ON l.id = li.list_id "
+                                   "WHERE li.library_key = ? AND li.rating_key = ?", (m["library_key"], m["rating_key"])):
+                    seen[r["id"]] = r["name"]
+            cond, args = _ids_clause(item)
+            for r in c.execute(f"SELECT l.id, l.name FROM wanted w JOIN list_wanted lw ON lw.wanted_id = w.id "
+                               f"JOIN lists l ON l.id = lw.list_id WHERE w.kind = ? AND ({cond})", [item["kind"], *args]):
+                seen[r["id"]] = r["name"]
+            if seen:
+                out[n] = [{"id": i, "name": nm} for i, nm in sorted(seen.items(), key=lambda kv: kv[1].lower())]
+    return out

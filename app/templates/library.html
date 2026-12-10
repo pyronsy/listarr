@@ -1,10 +1,21 @@
 {% extends "base.html" %}
+{% from "_links.html" import links %}
 {% block content %}
 <p class="ok"><a href="/">&larr; Home</a></p>
 <h1>{{ lib.title }}</h1>
 <p class="sub">{{ total }} title{{ "" if total == 1 else "s" }}{% if q %} matching "{{ q }}"{% endif %}{% if flt == "none" %} in no list{% elif flt %} in "{{ flt_name }}"{% endif %}</p>
 
 {% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
+
+<form class="toolbar" method="get" action="/library-select" id="libform">
+  <strong>Libraries</strong>
+  <label><input type="checkbox" id="alllibs" {{ "checked" if all_selected }}> All libraries</label>
+  {% for l in everything %}
+  <label><input type="checkbox" name="lib" value="{{ l.key }}" {{ "checked" if l.key in selected }}> {{ l.title }}</label>
+  {% endfor %}
+  <input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="list" value="{{ flt }}">
+  <button>Show</button>
+</form>
 
 <form class="row" method="get" action="/library/{{ lib.key }}">
   <input name="q" value="{{ q }}" placeholder="Search titles" aria-label="Search titles">
@@ -19,7 +30,6 @@
 
 {% if rows %}
 <form method="post" action="/lists/add" id="addform">
-<input type="hidden" name="library" value="{{ lib.key }}">
 <input type="hidden" name="back" value="{{ back }}">
 <div class="toolbar">
   <span>Add ticked titles to</span>
@@ -31,18 +41,17 @@
   <button>Add</button>
 </div>
 <table>
-  <tr><th class="check"><input type="checkbox" id="all" aria-label="Select all on this page"></th><th></th><th>Title</th><th>Year</th><th>Lists</th><th>IDs</th></tr>
+  <tr><th class="check"><input type="checkbox" id="all" aria-label="Select all on this page"></th><th></th><th>Title</th><th>Year</th>{% if multi %}<th>Library</th>{% endif %}<th>Lists</th><th>IDs</th></tr>
   {% for r in rows %}
   <tr>
-    <td class="check"><input type="checkbox" name="item" value="{{ r.rating_key }}" aria-label="Select {{ r.title }}"></td>
+    <td class="check"><input type="checkbox" name="item" value="{{ r.library_key }}|{{ r.rating_key }}" aria-label="Select {{ r.title }}"></td>
     <td>{% if r.thumb %}<img class="thumb" src="/poster/{{ r.rating_key }}" alt="" loading="lazy">{% endif %}</td>
     <td>{{ r.title }}</td>
     <td>{{ r.year or "" }}</td>
+    {% if multi %}<td class="ok">{{ r.library_title }}</td>{% endif %}
     <td>{% for l in r.lists %}<a class="tag" href="/lists/{{ l.id }}">{{ l.name }}</a>{% endfor %}</td>
     <td class="ok">
-      {% if r.imdb_id %}<a href="https://www.imdb.com/title/{{ r.imdb_id }}/" rel="noreferrer">IMDb</a> {% endif %}
-      {% if r.tmdb_id %}<a href="https://www.themoviedb.org/{{ 'tv' if lib.type == 'show' else 'movie' }}/{{ r.tmdb_id }}" rel="noreferrer">TMDB</a> {% endif %}
-      {% if r.tvdb_id %}TVDB {{ r.tvdb_id }}{% endif %}
+      {{ links(r.kind, r.imdb_id, r.tmdb_id, r.tvdb_id) }}
     </td>
   </tr>
   {% endfor %}
@@ -69,4 +78,12 @@
 {% else %}
 <p>No titles{% if q or flt %} match that filter{% endif %}.</p>
 {% endif %}
+<script>
+(function () {
+  var all = document.getElementById("alllibs"), boxes = document.querySelectorAll('#libform input[name="lib"]');
+  all.addEventListener("change", function () { boxes.forEach(function (b) { b.checked = all.checked; }); });
+  boxes.forEach(function (b) { b.addEventListener("change", function () {
+    all.checked = Array.prototype.every.call(boxes, function (x) { return x.checked; }); }); });
+})();
+</script>
 {% endblock %}

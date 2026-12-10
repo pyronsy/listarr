@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_links.html" import links %}
 {% block content %}
 <h1>Search</h1>
 <p class="sub">Find titles in TMDB, IMDb (via OMDb), TVDB or Trakt and add them to a list, even if they aren't in Plex yet.
@@ -36,13 +37,15 @@ They're kept here and join the list automatically when a sync finds them in your
   <button>Add</button>
 </div>
 <table>
-  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Status</th></tr>
+  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Lists</th><th>Links</th><th>Status</th></tr>
   {% for r in results %}
   <tr>
     <td class="check"><input type="checkbox" name="item" value="{{ r.json }}" aria-label="Select {{ r.title }}"></td>
     <td>{% if r.poster %}<img class="thumb" src="{{ r.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
     <td>{{ r.title }}<div class="ok">{{ "TV show" if r.kind == "show" else "Movie" }}{% if r.overview %} &middot; {{ r.overview[:140] }}{% if r.overview|length > 140 %}&hellip;{% endif %}{% endif %}</div></td>
     <td>{{ r.year or "" }}</td>
+    <td>{% for l in r.lists %}<a class="tag" href="/lists/{{ l.id }}">{{ l.name }}</a>{% endfor %}</td>
+    <td class="ok">{{ links(r.kind, r.imdb_id, r.tmdb_id, r.tvdb_id) }}</td>
     <td class="ok">{% if r.library %}<span class="badge">In your library</span>{% else %}Not in library{% endif %}</td>
   </tr>
   {% endfor %}

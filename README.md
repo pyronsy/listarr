@@ -21,6 +21,8 @@ Update later with `docker compose pull && docker compose up -d`.
 - **All libraries, automatically.** Movies, TV, music and photo libraries are all added and counted.
   Movie and TV titles are copied into a local database with their IMDb, TMDB and TVDB IDs, and can be
   browsed with posters. New libraries appear on the next sync.
+- **Browse one, several or all libraries.** On any library page, tick the libraries you want and press Show,
+  or tick **All libraries** to see every movie and show together, with a Library column.
 - **Lists.** Create lists on the Lists page, or from any library page: tick titles, pick a list in the
   dropdown (or choose "+ Create new list…") and press Add. A title can be in several lists. Filter a library
   by one list, or by "Not in any list". Lists are kept in `./data` and survive syncs; they're tied to

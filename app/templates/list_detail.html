@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_links.html" import links %}
 {% block content %}
 <p class="ok"><a href="/lists">&larr; Lists</a></p>
 <h1>{{ lst.name }}</h1>
@@ -9,7 +10,7 @@
 <form method="post" action="/lists/{{ lst.id }}/remove">
 <input type="hidden" name="page" value="{{ page }}">
 <table>
-  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Library</th></tr>
+  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Library</th><th>Links</th></tr>
   {% for r in rows %}
   <tr>
     <td class="check"><input type="checkbox" name="item" value="{{ r.library_key }}|{{ r.rating_key }}" aria-label="Select {{ r.title or 'unavailable title' }}"></td>
@@ -20,6 +21,7 @@
     <td class="ok" colspan="2">No longer on the server</td>
     {% endif %}
     <td class="ok">{{ r.library_title or "" }}</td>
+    <td class="ok">{{ links("show" if r.library_type == "show" else "movie", r.imdb_id, r.tmdb_id, r.tvdb_id) }}</td>
   </tr>
   {% endfor %}
   {% for w in wanted %}
@@ -29,6 +31,7 @@
     <td>{{ w.title }}<div class="ok">Not in your library yet &mdash; joins this list when it arrives</div></td>
     <td>{{ w.year or "" }}</td>
     <td class="ok">{{ "TV shows" if w.kind == "show" else "Movies" }}</td>
+    <td class="ok">{{ links(w.kind, w.imdb_id, w.tmdb_id, w.tvdb_id) }}</td>
   </tr>
   {% endfor %}
 </table>
