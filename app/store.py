@@ -55,6 +55,16 @@ def init():
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        _upgrade(c)
+
+
+def _upgrade(c):
+    """A database from an older Listarr may already have a 'lists' table with fewer columns (the first
+    version made one), and CREATE TABLE IF NOT EXISTS leaves it alone. Add what's missing."""
+    have = {r["name"] for r in c.execute("PRAGMA table_info(lists)")}
+    for col, decl in (("description", "TEXT NOT NULL DEFAULT ''"), ("created_at", "TEXT")):
+        if col not in have:
+            c.execute(f"ALTER TABLE lists ADD COLUMN {col} {decl}")
 
 
 def libraries() -> list:
@@ -160,7 +170,7 @@ def get_list(list_id: int):
 def create_list(name: str, description: str = ""):
     """Returns (id, created). A list that already has this name (any capitalisation) is reused."""
     with db() as c:
-        row = c.execute("SELECT id FROM lists WHERE name = ?", (name,)).fetchone()
+        row = c.execute("SELECT id FROM lists WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
         if row:
             return row["id"], False
         cur = c.execute("INSERT INTO lists (name, description, created_at) VALUES (?,?,datetime('now'))", (name, description))
@@ -170,6 +180,8 @@ def create_list(name: str, description: str = ""):
 def rename_list(list_id: int, name: str, description=None) -> bool:
     try:
         with db() as c:
+            if c.execute("SELECT 1 FROM lists WHERE name = ? COLLATE NOCASE AND id != ?", (name, list_id)).fetchone():
+                return False
             if description is None:
                 c.execute("UPDATE lists SET name = ? WHERE id = ?", (name, list_id))
             else:
