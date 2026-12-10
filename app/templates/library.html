@@ -3,7 +3,7 @@
 {% block content %}
 <p class="ok"><a href="/">&larr; Home</a></p>
 <h1>{{ lib.title }}</h1>
-<p class="sub">{{ total }} title{{ "" if total == 1 else "s" }}{% if q %} matching "{{ q }}"{% endif %}{% if flt == "none" %} in no list{% elif flt %} in "{{ flt_name }}"{% endif %}</p>
+<p class="sub">{{ total }} title{{ "" if total == 1 else "s" }}{% if q %} matching "{{ q }}"{% endif %}{% if flt == "none" %} in no list{% elif flt.startswith("not-") %} not in "{{ flt_name }}"{% elif flt %} in "{{ flt_name }}"{% endif %}</p>
 
 {% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
 
@@ -22,7 +22,11 @@
   <select name="list" aria-label="Filter by list">
     <option value="">All titles</option>
     <option value="none" {{ "selected" if flt == "none" }}>Not in any list</option>
+    {% if lists %}<optgroup label="In a list">
     {% for l in lists %}<option value="{{ l.id }}" {{ "selected" if flt == l.id|string }}>In list: {{ l.name }}</option>{% endfor %}
+    </optgroup><optgroup label="Not in a list">
+    {% for l in lists %}<option value="not-{{ l.id }}" {{ "selected" if flt == "not-" ~ l.id }}>Not in list: {{ l.name }}</option>{% endfor %}
+    </optgroup>{% endif %}
   </select>
   <button>Apply</button>
   {% if q or flt %}<a href="/library/{{ lib.key }}">Clear</a>{% endif %}

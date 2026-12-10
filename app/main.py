@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -243,8 +243,9 @@ async def library_page(request):
     q = qp.get("q", "").strip()[:100]
     all_lists = store.lists()
     flt = qp.get("list", "")
-    if flt != "none" and not (flt.isdigit() and any(str(l["id"]) == flt for l in all_lists)):
-        flt = ""
+    flt_id = flt[4:] if flt.startswith("not-") else flt
+    if flt != "none" and not (flt_id.isdigit() and any(str(l["id"]) == flt_id for l in all_lists)):
+        flt = flt_id = ""
     page = max(1, _int(qp.get("page"), 1))
     total = store.count_titles(keys, q, flt)
     pages = max(1, -(-total // PAGE_SIZE))
@@ -262,7 +263,7 @@ async def library_page(request):
         return f"/library/{path}" + ("?" + urlencode(params) if params else "")
 
     note, note_bad = list_note(qp)
-    flt_name = next((l["name"] for l in all_lists if str(l["id"]) == flt), "")
+    flt_name = next((l["name"] for l in all_lists if str(l["id"]) == flt_id), "")
     return render(request, "library.html", lib=lib, multi=multi, everything=everything, selected=set(keys),
                   all_selected=path == "all", rows=rows, q=q, page=page, pages=pages, total=total,
                   lists=all_lists, flt=flt, flt_name=flt_name, back=link(page),

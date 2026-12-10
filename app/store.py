@@ -121,10 +121,13 @@ def _like(q: str) -> str:
 
 
 def _filter(list_filter: str):
-    """SQL for 'in this list' or 'in no list at all'. Titles are aliased as t."""
+    """SQL for 'in this list', 'not in this list' (not-<id>) or 'in no list at all'. Titles are aliased as t."""
     if list_filter == "none":
         return (" AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.library_key = t.library_key "
                 "AND li.rating_key = t.rating_key)"), []
+    if list_filter.startswith("not-") and list_filter[4:].isdigit():
+        return (" AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.library_key = t.library_key "
+                "AND li.rating_key = t.rating_key AND li.list_id = ?)"), [int(list_filter[4:])]
     if list_filter.isdigit():
         return (" AND EXISTS (SELECT 1 FROM list_items li WHERE li.library_key = t.library_key "
                 "AND li.rating_key = t.rating_key AND li.list_id = ?)"), [int(list_filter)]

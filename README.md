@@ -25,7 +25,7 @@ Update later with `docker compose pull && docker compose up -d`.
   or tick **All libraries** to see every movie and show together, with a Library column.
 - **Lists.** Create lists on the Lists page, or from any library page: tick titles, pick a list in the
   dropdown (or choose "+ Create new list…") and press Add. A title can be in several lists. Filter a library
-  by one list, or by "Not in any list". Lists are kept in `./data` and survive syncs; they're tied to
+  by one list, by "Not in any list", or by "Not in list: …". Lists are kept in `./data` and survive syncs; they're tied to
   Plex's own title IDs, so if Plex rebuilds a library with new IDs, those entries show as "No longer on the
   server" and can be removed. Linking a different Plex server empties the lists but keeps their names.
 - **Search.** The Search page looks up movies and TV shows in TMDB, IMDb (through OMDb), TVDB or Trakt,
