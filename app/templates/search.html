@@ -30,7 +30,7 @@ They're kept here and join the list automatically when a sync finds them in your
 <div class="toolbar">
   <span>Add ticked titles to</span>
   <select name="target" id="target" aria-label="List to add to">
-    {% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}
+    {% for l in lists %}<option value="{{ l.id }}">{{ l.path }}</option>{% endfor %}
     <option value="new" {{ "selected" if not lists }}>+ Create new list&hellip;</option>
   </select>
   <input name="new_name" id="newname" maxlength="100" placeholder="New list name" aria-label="New list name" hidden>

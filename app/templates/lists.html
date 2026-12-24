@@ -1,22 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Lists</h1>
-<p class="sub">Group titles from your libraries. A title can be in several lists.</p>
+<p class="sub">Group titles from your libraries. A title can be in several lists, and a list can have sub-lists.</p>
 {% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
 
 <form class="row" method="post" action="/lists/create">
   <input name="name" maxlength="100" placeholder="New list name" aria-label="New list name" required>
   <input name="description" maxlength="100" placeholder="Description (optional)" aria-label="Description">
+  <select name="parent" aria-label="Inside list">
+    <option value="">Top level</option>
+    {% for l in lists %}<option value="{{ l.id }}">Inside: {{ l.path }}</option>{% endfor %}
+  </select>
   <button>Create list</button>
 </form>
 
 {% if lists %}
 <table>
-  <tr><th>List</th><th>Titles</th></tr>
+  <tr><th>List</th><th>Titles</th><th>Sub-lists</th></tr>
   {% for l in lists %}
   <tr>
-    <td><a href="/lists/{{ l.id }}">{{ l.name }}</a>{% if l.description %}<div class="ok">{{ l.description }}</div>{% endif %}</td>
+    <td style="padding-left:{{ 12 + l.depth * 24 }}px">{% if l.depth %}<span class="ok">&#8627;</span> {% endif %}<a href="/lists/{{ l.id }}">{{ l.name }}</a>{% if l.description %}<div class="ok">{{ l.description }}</div>{% endif %}</td>
     <td>{{ l.item_count }}</td>
+    <td>{{ l.sublists or "" }}</td>
   </tr>
   {% endfor %}
 </table>

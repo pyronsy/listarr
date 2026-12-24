@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS titles_by_name ON titles (library_key, title COLLATE 
 CREATE INDEX IF NOT EXISTS titles_by_rating_key ON titles (rating_key);
 CREATE TABLE IF NOT EXISTS lists (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    description TEXT NOT NULL DEFAULT '', created_at TEXT
+    description TEXT NOT NULL DEFAULT '', created_at TEXT, parent_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS list_items (
     list_id INTEGER NOT NULL, library_key TEXT NOT NULL, rating_key TEXT NOT NULL, added_at TEXT,
@@ -66,7 +66,7 @@ def _upgrade(c):
     if "requested_at" not in wanted:
         c.execute("ALTER TABLE wanted ADD COLUMN requested_at TEXT NOT NULL DEFAULT ''")
     have = {r["name"] for r in c.execute("PRAGMA table_info(lists)")}
-    for col, decl in (("description", "TEXT NOT NULL DEFAULT ''"), ("created_at", "TEXT")):
+    for col, decl in (("description", "TEXT NOT NULL DEFAULT ''"), ("created_at", "TEXT"), ("parent_id", "INTEGER")):
         if col not in have:
             c.execute(f"ALTER TABLE lists ADD COLUMN {col} {decl}")
 
@@ -138,15 +138,26 @@ def _filter(list_filter: str):
     return "", []
 
 
+def _hide(hide) -> tuple:
+    """SQL that leaves out titles that are in any of the given lists."""
+    ids = [int(i) for i in hide or ()]
+    if not ids:
+        return "", []
+    return (" AND NOT EXISTS (SELECT 1 FROM list_items lh WHERE lh.library_key = t.library_key "
+            "AND lh.rating_key = t.rating_key AND lh.list_id IN (" + ",".join("?" * len(ids)) + "))"), ids
+
+
 def _libs(key) -> tuple:
     """SQL and arguments for one library key or a list of them."""
     keys = [key] if isinstance(key, str) else list(key)
     return "t.library_key IN (" + ",".join("?" * len(keys)) + ")", keys
 
 
-def titles(key, q: str = "", offset: int = 0, limit: int = 60, list_filter: str = "") -> list:
-    """Titles of one library (key) or several (a list of keys), by name."""
+def titles(key, q: str = "", offset: int = 0, limit: int = 60, list_filter: str = "", hide=()) -> list:
+    """Titles of one library (key) or several (a list of keys), by name. hide: list ids whose titles are left out."""
     extra, args = _filter(list_filter)
+    h_sql, h_args = _hide(hide)
+    extra, args = extra + h_sql, [*args, *h_args]
     libs, lib_args = _libs(key)
     with db() as c:
         rows = c.execute(
@@ -157,8 +168,10 @@ def titles(key, q: str = "", offset: int = 0, limit: int = 60, list_filter: str 
         return [dict(r) for r in rows]
 
 
-def count_titles(key, q: str = "", list_filter: str = "") -> int:
+def count_titles(key, q: str = "", list_filter: str = "", hide=()) -> int:
     extra, args = _filter(list_filter)
+    h_sql, h_args = _hide(hide)
+    extra, args = extra + h_sql, [*args, *h_args]
     libs, lib_args = _libs(key)
     with db() as c:
         return c.execute(
@@ -169,28 +182,80 @@ def count_titles(key, q: str = "", list_filter: str = "") -> int:
 
 # ---- lists ---------------------------------------------------------------------
 
+def _arrange(rows: list) -> list:
+    """Order lists so each sub-list follows its parent, and add path ('Parent / Child'), depth and sub-list count."""
+    by = {r["id"]: r for r in rows}
+
+    def chain(r):
+        names, seen, cur = [], set(), r
+        while cur and cur["id"] not in seen:
+            seen.add(cur["id"])
+            names.append(cur)
+            cur = by.get(cur["parent_id"])
+        return list(reversed(names))
+
+    kids: dict = {}
+    for r in rows:
+        r["parent_id"] = r["parent_id"] if r["parent_id"] in by and r["parent_id"] != r["id"] else None
+        if r["parent_id"]:
+            kids[r["parent_id"]] = kids.get(r["parent_id"], 0) + 1
+    for r in rows:
+        c = chain(r)
+        r["path"] = " / ".join(x["name"] for x in c)
+        r["depth"] = len(c) - 1
+        r["sublists"] = kids.get(r["id"], 0)
+        r["_key"] = tuple(x["name"].lower() for x in c)
+    rows.sort(key=lambda r: r["_key"])
+    for r in rows:
+        del r["_key"]
+    return rows
+
+
 def lists() -> list:
     with db() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT l.id, l.name, l.description, COUNT(li.rating_key) + "
+        rows = [dict(r) for r in c.execute(
+            "SELECT l.id, l.name, l.description, l.parent_id, COUNT(li.rating_key) + "
             "(SELECT COUNT(*) FROM list_wanted lw WHERE lw.list_id = l.id) AS item_count FROM lists l "
-            "LEFT JOIN list_items li ON li.list_id = l.id GROUP BY l.id ORDER BY l.name COLLATE NOCASE")]
+            "LEFT JOIN list_items li ON li.list_id = l.id GROUP BY l.id")]
+    return _arrange(rows)
 
 
 def get_list(list_id: int):
-    with db() as c:
-        row = c.execute("SELECT id, name, description FROM lists WHERE id = ?", (list_id,)).fetchone()
-        return dict(row) if row else None
+    return next((l for l in lists() if l["id"] == list_id), None)
 
 
-def create_list(name: str, description: str = ""):
-    """Returns (id, created). A list that already has this name (any capitalisation) is reused."""
+def descendants(list_id: int) -> set:
+    everything = lists()
+    found, frontier = set(), {list_id}
+    while frontier:
+        frontier = {l["id"] for l in everything if l["parent_id"] in frontier} - found - {list_id}
+        found |= frontier
+    return found
+
+
+def create_list(name: str, description: str = "", parent_id=None):
+    """Returns (id, created). A list that already has this name (any capitalisation) is reused.
+    parent_id makes it a sub-list of that list (ignored if there is no such list)."""
     with db() as c:
         row = c.execute("SELECT id FROM lists WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
         if row:
             return row["id"], False
-        cur = c.execute("INSERT INTO lists (name, description, created_at) VALUES (?,?,datetime('now'))", (name, description))
+        if parent_id is not None and not c.execute("SELECT 1 FROM lists WHERE id = ?", (parent_id,)).fetchone():
+            parent_id = None
+        cur = c.execute("INSERT INTO lists (name, description, created_at, parent_id) VALUES (?,?,datetime('now'),?)",
+                        (name, description, parent_id))
         return cur.lastrowid, True
+
+
+def set_parent(list_id: int, parent_id) -> bool:
+    """Move a list under another list, or to the top level (parent_id None). False if that would put a list inside itself."""
+    if parent_id is not None and (parent_id == list_id or parent_id in descendants(list_id)):
+        return False
+    with db() as c:
+        if parent_id is not None and not c.execute("SELECT 1 FROM lists WHERE id = ?", (parent_id,)).fetchone():
+            return False
+        c.execute("UPDATE lists SET parent_id = ? WHERE id = ?", (parent_id, list_id))
+    return True
 
 
 def rename_list(list_id: int, name: str, description=None) -> bool:
@@ -209,6 +274,8 @@ def rename_list(list_id: int, name: str, description=None) -> bool:
 
 def delete_list(list_id: int):
     with db() as c:
+        # its sub-lists move up to its parent; only this list's own entries are removed
+        c.execute("UPDATE lists SET parent_id = (SELECT parent_id FROM lists WHERE id = ?) WHERE parent_id = ?", (list_id, list_id))
         c.execute("DELETE FROM list_items WHERE list_id = ?", (list_id,))
         c.execute("DELETE FROM list_wanted WHERE list_id = ?", (list_id,))
         c.execute("DELETE FROM lists WHERE id = ?", (list_id,))

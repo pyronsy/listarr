@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.6.0"
+VERSION = "2.8.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -185,7 +185,7 @@ def list_note(q) -> tuple:
     """(text, is_error) for the result of an add-to-list action, built from fixed codes only."""
     code, c, d = q.get("n", ""), _int(q.get("c")), _int(q.get("d"))
     target = store.get_list(_int(q.get("to"), -1))
-    name = f'"{target["name"]}"' if target else "the list"
+    name = f'"{target["path"]}"' if target else "the list"
     if code == "done":
         text = f"Added {c} title{'' if c == 1 else 's'} to {name}."
         w = _int(q.get("w"))
@@ -222,7 +222,8 @@ async def library_select(request):
     path = library_path(qp.getlist("lib"), browsable_libraries())
     if not path:
         return go("/")
-    params = {k: qp.get(k, "").strip()[:100] for k in ("q", "list") if qp.get(k, "").strip()}
+    params = [(k, qp.get(k, "").strip()[:100]) for k in ("q", "list") if qp.get(k, "").strip()]
+    params += [("hide", h) for h in qp.getlist("hide") if h.isdigit()]
     return go(f"/library/{path}" + ("?" + urlencode(params) if params else ""))
 
 
@@ -246,27 +247,30 @@ async def library_page(request):
     flt_id = flt[4:] if flt.startswith("not-") else flt
     if flt != "none" and not (flt_id.isdigit() and any(str(l["id"]) == flt_id for l in all_lists)):
         flt = flt_id = ""
+    known = {l["id"] for l in all_lists}
+    hide = sorted({int(h) for h in qp.getlist("hide") if h.isdigit() and int(h) in known})
+    hidden_names = [l["path"] for l in all_lists if l["id"] in hide]
     page = max(1, _int(qp.get("page"), 1))
-    total = store.count_titles(keys, q, flt)
+    total = store.count_titles(keys, q, flt, hide)
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(page, pages)
-    rows = store.titles(keys, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt)
+    rows = store.titles(keys, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt, hide)
     member = store.memberships_for([(r["library_key"], r["rating_key"]) for r in rows])
     for r in rows:
         r["lists"] = member.get((r["library_key"], r["rating_key"]), [])
         r["library_title"] = names.get(r["library_key"], "")
 
     def link(n):
-        params = {k: v for k, v in (("q", q), ("list", flt)) if v}
+        params = [(k, v) for k, v in (("q", q), ("list", flt)) if v] + [("hide", h) for h in hide]
         if n > 1:
-            params["page"] = n
+            params.append(("page", n))
         return f"/library/{path}" + ("?" + urlencode(params) if params else "")
 
     note, note_bad = list_note(qp)
-    flt_name = next((l["name"] for l in all_lists if str(l["id"]) == flt_id), "")
+    flt_name = next((l["path"] for l in all_lists if str(l["id"]) == flt_id), "")
     return render(request, "library.html", lib=lib, multi=multi, everything=everything, selected=set(keys),
                   all_selected=path == "all", rows=rows, q=q, page=page, pages=pages, total=total,
-                  lists=all_lists, flt=flt, flt_name=flt_name, back=link(page),
+                  lists=all_lists, flt=flt, flt_name=flt_name, hide=hide, hidden_names=hidden_names, back=link(page),
                   prev_url=link(page - 1), next_url=link(page + 1), note=note, note_bad=note_bad)
 
 
@@ -383,7 +387,9 @@ LIST_NOTES = {
     "created": ("List created.", False),
     "exists": ("A list with that name already exists.", True),
     "name": ("Give the list a name.", True),
-    "renamed": ("List renamed.", False),
+    "renamed": ("List saved.", False),
+    "badparent": ("A list can't be moved inside itself or one of its own sub-lists.", True),
+    "subcreated": ("Sub-list created.", False),
     "removed": ("Removed from the list.", False),
     "deleted": ("List deleted.", False),
     "noseerr": ("Link Seerr on the API keys page first.", True),
@@ -420,8 +426,11 @@ async def lists_create(request):
     name = clean_name(form.get("name"))
     if not name:
         return go("/lists?n=name")
-    list_id, created = store.create_list(name, clean_name(form.get("description")))
-    return go("/lists?n=created" if created else "/lists?n=exists")
+    parent = _int(form.get("parent"), -1)
+    parent = parent if store.get_list(parent) else None
+    list_id, created = store.create_list(name, clean_name(form.get("description")), parent)
+    back = f"/lists/{parent}" if parent and str(form.get("from")) == "detail" else "/lists"
+    return go(f"{back}?n=" + (("subcreated" if parent else "created") if created else "exists"))
 
 
 async def list_detail(request):
@@ -438,8 +447,17 @@ async def list_detail(request):
     if qp.get("n") == "requested":
         note, bad = request_note(qp)
     wanted = store.list_wanted(list_id)
+    everything = store.lists()
+    banned = store.descendants(list_id) | {list_id}
+    crumbs, cur, seen = [], lst, set()
+    while cur and cur["parent_id"] and cur["parent_id"] not in seen:
+        seen.add(cur["parent_id"])
+        cur = next((l for l in everything if l["id"] == cur["parent_id"]), None)
+        if cur:
+            crumbs.insert(0, cur)
     return render(request, "list_detail.html", lst=lst, rows=rows, total=total + len(wanted), page=page, pages=pages,
-                  wanted=wanted, note=note, note_bad=bad, seerr_linked=seerr.linked(),
+                  wanted=wanted, crumbs=crumbs, children=[l for l in everything if l["parent_id"] == list_id],
+                  parent_choices=[l for l in everything if l["id"] not in banned], note=note, note_bad=bad, seerr_linked=seerr.linked(),
                   to_request=sum(1 for w in wanted if not w["requested_at"]))
 
 
@@ -452,6 +470,10 @@ async def list_rename(request):
     if not name:
         return go(f"/lists/{list_id}?n=name")
     ok = store.rename_list(list_id, name, clean_name(form.get("description")))
+    if ok and "parent" in form:
+        wanted_parent = _int(form.get("parent"), 0) or None
+        if not store.set_parent(list_id, wanted_parent):
+            return go(f"/lists/{list_id}?n=badparent")
     return go(f"/lists/{list_id}?n=" + ("renamed" if ok else "exists"))
 
 

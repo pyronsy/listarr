@@ -25,7 +25,7 @@ Update later with `docker compose pull && docker compose up -d`.
   or tick **All libraries** to see every movie and show together, with a Library column.
 - **Lists.** Create lists on the Lists page, or from any library page: tick titles, pick a list in the
   dropdown (or choose "+ Create new list…") and press Add. A title can be in several lists. Filter a library
-  by one list, by "Not in any list", or by "Not in list: …". Lists are kept in `./data` and survive syncs; they're tied to
+  by one list, by "Not in any list", or by "Not in list: …", and tick **Hide titles in lists** to leave out everything that is in any of several lists. Lists are kept in `./data` and survive syncs; they're tied to
   Plex's own title IDs, so if Plex rebuilds a library with new IDs, those entries show as "No longer on the
   server" and can be removed. Linking a different Plex server empties the lists but keeps their names.
 - **Search.** The Search page looks up movies and TV shows in TMDB, IMDb (through OMDb), TVDB or Trakt,
@@ -33,6 +33,9 @@ Update later with `docker compose pull && docker compose up -d`.
   list as your library copy. One that isn't is kept in the local database as "Not in your library yet", and
   the next sync moves it into the same lists as a real title as soon as Plex has it (matched on IMDb, TMDB
   or TVDB ID). Searching needs at least one key; TMDB gives the best IDs for matching.
+- **Sub-lists.** On the Lists page, pick a parent when you create a list, or open any list to add a sub-list or
+  move it (Rename or move). Sub-lists show as "Parent / Child" in every dropdown. They keep their own titles;
+  deleting a list moves its sub-lists up one level. List names are unique across all levels.
 - **Seerr.** On the API keys page, link Seerr (or Overseerr/Jellyseerr) with its address and API key. Then, on
   a list, use **Request ticked in Seerr** or **Request all not yet requested** to ask for the titles that
   aren't in your library yet. Titles are sent to Seerr by TMDB ID (looked up from IMDb/TVDB IDs if you've
