@@ -242,8 +242,12 @@ def create_list(name: str, description: str = "", parent_id=None):
             return row["id"], False
         if parent_id is not None and not c.execute("SELECT 1 FROM lists WHERE id = ?", (parent_id,)).fetchone():
             parent_id = None
-        cur = c.execute("INSERT INTO lists (name, description, created_at, parent_id) VALUES (?,?,datetime('now'),?)",
-                        (name, description, parent_id))
+        try:
+            cur = c.execute("INSERT INTO lists (name, description, created_at, parent_id) VALUES (?,?,datetime('now'),?)",
+                            (name, description, parent_id))
+        except sqlite3.IntegrityError:  # someone created it a moment ago (e.g. a double click)
+            row = c.execute("SELECT id FROM lists WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
+            return row["id"], False
         return cur.lastrowid, True
 
 
@@ -492,3 +496,16 @@ def mark_requested(wanted_id: int):
 def set_wanted_tmdb(wanted_id: int, tmdb_id: str):
     with db() as c:
         c.execute("UPDATE wanted SET tmdb_id = ? WHERE id = ? AND tmdb_id = ''", (tmdb_id, wanted_id))
+
+
+def add_wanted_to_list(list_id: int, wanted_ids) -> tuple:
+    """Put saved (not-yet-in-library) titles on another list. Returns (added, already_there)."""
+    ids = list(dict.fromkeys(int(i) for i in wanted_ids))[:500]
+    if not ids:
+        return 0, 0
+    marks = ",".join("?" * len(ids))
+    with db() as c:
+        valid = [r["id"] for r in c.execute(f"SELECT id FROM wanted WHERE id IN ({marks})", ids)]
+        added = sum(c.execute("INSERT OR IGNORE INTO list_wanted (list_id, wanted_id, added_at) VALUES (?,?,datetime('now'))",
+                              (list_id, w)).rowcount for w in valid)
+        return added, len(valid) - added

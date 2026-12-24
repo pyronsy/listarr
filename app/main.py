@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.8.0"
+VERSION = "2.9.1"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -395,6 +395,8 @@ LIST_NOTES = {
     "noseerr": ("Link Seerr on the API keys page first.", True),
     "nothing": ("Nothing to request: every title here is already in your library or already requested.", False),
     "tick": ("Tick at least one title that isn't in your library yet.", True),
+    "pick": ("Tick at least one title first.", True),
+    "nolist": ("That isn't a sub-list of this list.", True),
 }
 
 
@@ -446,6 +448,8 @@ async def list_detail(request):
     note, bad = LIST_NOTES.get(qp.get("n", ""), ("", False))
     if qp.get("n") == "requested":
         note, bad = request_note(qp)
+    elif qp.get("n") in ("done", "created"):
+        note, bad = list_note(qp)
     wanted = store.list_wanted(list_id)
     everything = store.lists()
     banned = store.descendants(list_id) | {list_id}
@@ -457,7 +461,8 @@ async def list_detail(request):
             crumbs.insert(0, cur)
     return render(request, "list_detail.html", lst=lst, rows=rows, total=total + len(wanted), page=page, pages=pages,
                   wanted=wanted, crumbs=crumbs, children=[l for l in everything if l["parent_id"] == list_id],
-                  parent_choices=[l for l in everything if l["id"] not in banned], note=note, note_bad=bad, seerr_linked=seerr.linked(),
+                  parent_choices=[l for l in everything if l["id"] not in banned],
+                  sub_choices=[l for l in everything if l["id"] in store.descendants(list_id)], note=note, note_bad=bad, seerr_linked=seerr.linked(),
                   to_request=sum(1 for w in wanted if not w["requested_at"]))
 
 
@@ -507,6 +512,46 @@ def _request_wanted(wanted: list) -> dict:
         else:
             out["x"] += 1
     return out
+
+
+async def list_to_sublist(request):
+    """Add the ticked titles of this list to one of its sub-lists (or a new sub-list made on the spot)."""
+    list_id = request.path_params["list_id"]
+    if not store.get_list(list_id):
+        return go("/lists")
+    form = await request.form()
+    page = _int(form.get("page"), 1)
+    here = f"/lists/{list_id}?page={page}"
+    library, wanted = {}, []
+    for pair in form.getlist("item"):
+        pair = str(pair)
+        if pair.startswith("w:"):
+            wanted.append(_int(pair[2:], -1))
+        else:
+            lib_key, _, rating = pair.partition("|")
+            if rating:
+                library.setdefault(lib_key, []).append(rating)
+    if not library and not wanted:
+        return go(here + "&n=pick")
+    target, created = str(form.get("target", "")), False
+    if target == "new":
+        name = clean_name(form.get("new_name"))
+        if not name:
+            return go(here + "&n=name")
+        target_id, created = store.create_list(name, "", list_id)
+        if not created and target_id not in store.descendants(list_id):
+            return go(here + "&n=exists")            # that name belongs to a list somewhere else
+    else:
+        target_id = _int(target, -1)
+        if target_id not in store.descendants(list_id):
+            return go(here + "&n=nolist")
+    added = already = 0
+    for lib_key, ratings in library.items():
+        a, d = store.add_to_list(target_id, lib_key, ratings)
+        added, already = added + a, already + d
+    a, d = store.add_wanted_to_list(target_id, wanted)
+    added, already = added + a, already + d
+    return go(here + "&" + urlencode({"n": "created" if created and not already else "done", "c": added, "d": already, "to": target_id}))
 
 
 async def list_request(request):
@@ -718,6 +763,7 @@ app = Starlette(
         Route("/lists/{list_id:int}/delete", list_delete, methods=P),
         Route("/lists/{list_id:int}/remove", list_remove, methods=P),
         Route("/lists/{list_id:int}/request", list_request, methods=P),
+        Route("/lists/{list_id:int}/to-sublist", list_to_sublist, methods=P),
         Route("/poster/{rating_key:int}", poster),
         Route("/settings", settings_page),
         Route("/settings/seerr", seerr_save, methods=P),

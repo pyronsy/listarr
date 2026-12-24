@@ -20,6 +20,7 @@ p.sub{color:var(--muted);margin:0 0 24px}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
 th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
 th{color:var(--muted);font-weight:600;font-size:.9rem}
+input,select{max-width:100%}
 input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);padding:7px 10px;border-radius:4px}
 button{cursor:pointer;background:var(--accent);color:#fff;border-color:var(--accent)}
 button.plain{background:none;color:var(--muted);border-color:var(--line)}
@@ -29,6 +30,7 @@ form.row,p.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:14p
 .err{border-left:3px solid var(--bad);padding:8px 12px;background:var(--card);margin:16px 0}
 .ok{color:var(--muted);font-size:.9rem}
 a{color:var(--accent)}
+@media (max-width:700px){input[size],input[name="url"]{width:100%}table{display:block;overflow-x:auto}main{padding:20px 16px 48px}header{padding:12px 16px}}
 .thumb{width:38px;height:57px;object-fit:cover;border-radius:2px;display:block;background:var(--line)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px 16px;margin:14px 0}
 .card h3{margin:0 0 4px;font-size:1.05rem}

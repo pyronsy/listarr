@@ -14,7 +14,11 @@ def normalize(url: str) -> str:
     if url and "://" not in url:
         url = "http://" + url
     p = urlparse(url)
-    if p.scheme not in ("http", "https") or not p.netloc or p.username or p.password:
+    try:
+        p.port  # raises for a port that isn't a number
+    except ValueError:
+        return ""
+    if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
         return ""
     path = p.path.rstrip("/")
     if path.endswith("/api/v1"):

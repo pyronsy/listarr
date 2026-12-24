@@ -35,6 +35,25 @@
   </tr>
   {% endfor %}
 </table>
+{% if sub_choices or (rows or wanted) %}
+<div class="toolbar">
+  <span>Add ticked titles to sub-list</span>
+  <select name="target" id="subtarget" aria-label="Sub-list to add to">
+    {% for s in sub_choices %}<option value="{{ s.id }}">{{ s.path }}</option>{% endfor %}
+    <option value="new" {{ "selected" if not sub_choices }}>+ Create new sub-list&hellip;</option>
+  </select>
+  <input name="new_name" id="subname" maxlength="100" placeholder="New sub-list name" aria-label="New sub-list name" hidden>
+  <button class="plain" formaction="/lists/{{ lst.id }}/to-sublist">Add to sub-list</button>
+</div>
+<script>
+(function () {
+  var sel = document.getElementById("subtarget"), name = document.getElementById("subname");
+  function sync() { name.hidden = sel.value !== "new"; }
+  sel.addEventListener("change", function () { sync(); if (!name.hidden) name.focus(); });
+  sync();
+})();
+</script>
+{% endif %}
 <p class="row">
   <button class="plain">Remove ticked from list</button>
   {% if wanted and seerr_linked %}

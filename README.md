@@ -35,7 +35,8 @@ Update later with `docker compose pull && docker compose up -d`.
   or TVDB ID). Searching needs at least one key; TMDB gives the best IDs for matching.
 - **Sub-lists.** On the Lists page, pick a parent when you create a list, or open any list to add a sub-list or
   move it (Rename or move). Sub-lists show as "Parent / Child" in every dropdown. They keep their own titles;
-  deleting a list moves its sub-lists up one level. List names are unique across all levels.
+  deleting a list moves its sub-lists up one level. On a list's page, tick titles and use **Add to sub-list**
+  to copy them into one of its sub-lists (or a new one); they stay in the parent as well. List names are unique across all levels.
 - **Seerr.** On the API keys page, link Seerr (or Overseerr/Jellyseerr) with its address and API key. Then, on
   a list, use **Request ticked in Seerr** or **Request all not yet requested** to ask for the titles that
   aren't in your library yet. Titles are sent to Seerr by TMDB ID (looked up from IMDb/TVDB IDs if you've
