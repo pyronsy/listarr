@@ -28,14 +28,22 @@
   <tr>
     <td class="check"><input type="checkbox" name="item" value="w:{{ w.id }}" aria-label="Select {{ w.title }}"></td>
     <td>{% if w.poster %}<img class="thumb" src="{{ w.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
-    <td>{{ w.title }}<div class="ok">Not in your library yet &mdash; joins this list when it arrives</div></td>
+    <td>{{ w.title }}<div class="ok">{% if w.requested_at %}<span class="badge">Requested in Seerr</span> &mdash; joins this list when it arrives{% else %}Not in your library yet &mdash; joins this list when it arrives{% endif %}</div></td>
     <td>{{ w.year or "" }}</td>
     <td class="ok">{{ "TV shows" if w.kind == "show" else "Movies" }}</td>
     <td class="ok">{{ links(w.kind, w.imdb_id, w.tmdb_id, w.tvdb_id) }}</td>
   </tr>
   {% endfor %}
 </table>
-<p class="row"><button class="plain">Remove ticked from list</button></p>
+<p class="row">
+  <button class="plain">Remove ticked from list</button>
+  {% if wanted and seerr_linked %}
+  <button class="plain" formaction="/lists/{{ lst.id }}/request" name="scope" value="ticked">Request ticked in Seerr</button>
+  <button class="plain" formaction="/lists/{{ lst.id }}/request" name="scope" value="all" {{ "disabled" if not to_request }}>Request all not yet requested ({{ to_request }})</button>
+  {% elif wanted %}
+  <span class="ok">Want to request these? <a href="/settings#seerr">Link Seerr</a>.</span>
+  {% endif %}
+</p>
 </form>
 {% if pages > 1 %}
 <p class="row ok">

@@ -33,6 +33,11 @@ Update later with `docker compose pull && docker compose up -d`.
   list as your library copy. One that isn't is kept in the local database as "Not in your library yet", and
   the next sync moves it into the same lists as a real title as soon as Plex has it (matched on IMDb, TMDB
   or TVDB ID). Searching needs at least one key; TMDB gives the best IDs for matching.
+- **Seerr.** On the API keys page, link Seerr (or Overseerr/Jellyseerr) with its address and API key. Then, on
+  a list, use **Request ticked in Seerr** or **Request all not yet requested** to ask for the titles that
+  aren't in your library yet. Titles are sent to Seerr by TMDB ID (looked up from IMDb/TVDB IDs if you've
+  saved a TMDB key); TV shows are requested with all seasons. Requested titles are marked, and still join
+  their lists automatically when they reach Plex.
 - **API keys.** Add keys on the API keys page. Each is checked against its service when you save it, and
   can be re-tested or removed later.
 - **Sync.** Press **Sync now**, or set `SYNC_INTERVAL_MINUTES` for automatic syncs. If your server's address

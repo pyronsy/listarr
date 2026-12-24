@@ -173,3 +173,19 @@ def enrich(item: dict) -> dict:
         except SearchError:
             pass
     return item
+
+
+def find_tmdb(key: str, kind: str, imdb_id: str = "", tvdb_id: str = "") -> str:
+    """The TMDB id for a title known only by its IMDb or TVDB id ('' if TMDB doesn't know it). Seerr needs TMDB ids."""
+    headers, params = _tmdb_auth(key)
+    for ext_id, source in ((imdb_id, "imdb_id"), (tvdb_id, "tvdb_id")):
+        if not ext_id:
+            continue
+        try:
+            d = _get(f"{keys.TMDB_BASE}/find/{ext_id}", "TMDB", params={**params, "external_source": source}, headers=headers)
+        except SearchError:
+            continue
+        hits = d.get("tv_results" if kind == "show" else "movie_results") or []
+        if hits and hits[0].get("id"):
+            return str(hits[0]["id"])
+    return ""

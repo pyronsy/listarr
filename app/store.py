@@ -31,7 +31,8 @@ CREATE INDEX IF NOT EXISTS list_items_by_title ON list_items (library_key, ratin
 CREATE TABLE IF NOT EXISTS wanted (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, year INTEGER,
     overview TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
-    imdb_id TEXT NOT NULL DEFAULT '', tmdb_id TEXT NOT NULL DEFAULT '', tvdb_id TEXT NOT NULL DEFAULT '', added_at TEXT
+    imdb_id TEXT NOT NULL DEFAULT '', tmdb_id TEXT NOT NULL DEFAULT '', tvdb_id TEXT NOT NULL DEFAULT '', added_at TEXT,
+    requested_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS list_wanted (
     list_id INTEGER NOT NULL, wanted_id INTEGER NOT NULL, added_at TEXT,
@@ -61,6 +62,9 @@ def init():
 def _upgrade(c):
     """A database from an older Listarr may already have a 'lists' table with fewer columns (the first
     version made one), and CREATE TABLE IF NOT EXISTS leaves it alone. Add what's missing."""
+    wanted = {r["name"] for r in c.execute("PRAGMA table_info(wanted)")}
+    if "requested_at" not in wanted:
+        c.execute("ALTER TABLE wanted ADD COLUMN requested_at TEXT NOT NULL DEFAULT ''")
     have = {r["name"] for r in c.execute("PRAGMA table_info(lists)")}
     for col, decl in (("description", "TEXT NOT NULL DEFAULT ''"), ("created_at", "TEXT")):
         if col not in have:
@@ -411,3 +415,13 @@ def lists_for(items) -> dict:
             if seen:
                 out[n] = [{"id": i, "name": nm} for i, nm in sorted(seen.items(), key=lambda kv: kv[1].lower())]
     return out
+
+
+def mark_requested(wanted_id: int):
+    with db() as c:
+        c.execute("UPDATE wanted SET requested_at = datetime('now') WHERE id = ?", (wanted_id,))
+
+
+def set_wanted_tmdb(wanted_id: int, tmdb_id: str):
+    with db() as c:
+        c.execute("UPDATE wanted SET tmdb_id = ? WHERE id = ? AND tmdb_id = ''", (tmdb_id, wanted_id))

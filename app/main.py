@@ -14,13 +14,13 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
-from . import config, keys, plexsrv, plextv, search, store, sync
+from . import config, keys, plexsrv, plextv, search, seerr, store, sync
 
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -386,7 +386,28 @@ LIST_NOTES = {
     "renamed": ("List renamed.", False),
     "removed": ("Removed from the list.", False),
     "deleted": ("List deleted.", False),
+    "noseerr": ("Link Seerr on the API keys page first.", True),
+    "nothing": ("Nothing to request: every title here is already in your library or already requested.", False),
+    "tick": ("Tick at least one title that isn't in your library yet.", True),
 }
+
+
+def request_note(q) -> tuple:
+    """Message for the result of a Seerr request, from counts and fixed codes only."""
+    c, d, i, x = (_int(q.get(k)) for k in ("c", "d", "i", "x"))
+    parts = []
+    if c:
+        parts.append(f"Requested {c} title{'' if c == 1 else 's'} in Seerr.")
+    if d:
+        parts.append(f"{d} {'was' if d == 1 else 'were'} already requested.")
+    if i:
+        parts.append(f"{i} couldn't be requested because no TMDB ID could be found (add a TMDB key on the API keys page).")
+    if x:
+        parts.append(f"{x} couldn't be requested: Seerr refused or couldn't be reached.")
+    stop = {"quota": " Seerr's request limit was reached, so the rest were not sent.",
+            "badkey": " Seerr rejected the saved key, so the rest were not sent.",
+            "unreachable": " Seerr couldn't be reached, so the rest were not sent."}.get(q.get("stop", ""), "")
+    return (" ".join(parts) or "Nothing was requested.") + stop, bool(i or x or stop)
 
 
 async def lists_page(request):
@@ -412,10 +433,14 @@ async def list_detail(request):
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(max(1, _int(request.query_params.get("page"), 1)), pages)
     rows = store.list_titles(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE)
-    note, bad = LIST_NOTES.get(request.query_params.get("n", ""), ("", False))
+    qp = request.query_params
+    note, bad = LIST_NOTES.get(qp.get("n", ""), ("", False))
+    if qp.get("n") == "requested":
+        note, bad = request_note(qp)
     wanted = store.list_wanted(list_id)
     return render(request, "list_detail.html", lst=lst, rows=rows, total=total + len(wanted), page=page, pages=pages,
-                  wanted=wanted, note=note, note_bad=bad)
+                  wanted=wanted, note=note, note_bad=bad, seerr_linked=seerr.linked(),
+                  to_request=sum(1 for w in wanted if not w["requested_at"]))
 
 
 async def list_rename(request):
@@ -433,6 +458,55 @@ async def list_rename(request):
 async def list_delete(request):
     store.delete_list(request.path_params["list_id"])
     return go("/lists?n=deleted")
+
+
+def _request_wanted(wanted: list) -> dict:
+    """Send the titles to Seerr one by one (runs in a worker thread)."""
+    cfg = config.load()
+    url, key, tmdb_key = cfg["seerr_url"], cfg["seerr_key"], cfg.get("tmdb_key", "")
+    out = {"c": 0, "d": 0, "i": 0, "x": 0, "stop": ""}
+    for w in wanted[:100]:
+        tmdb = w["tmdb_id"]
+        if not tmdb and tmdb_key:
+            tmdb = search.find_tmdb(tmdb_key, w["kind"], w["imdb_id"], w["tvdb_id"])
+            if tmdb:
+                store.set_wanted_tmdb(w["id"], tmdb)
+        if not tmdb:
+            out["i"] += 1
+            continue
+        result = seerr.request_title(url, key, w["kind"], tmdb)
+        if result in ("requested", "already"):
+            store.mark_requested(w["id"])
+            out["c" if result == "requested" else "d"] += 1
+        elif result in ("quota", "badkey", "unreachable"):
+            out["x"] += 1 if result == "unreachable" else 0
+            out["stop"] = result
+            break
+        else:
+            out["x"] += 1
+    return out
+
+
+async def list_request(request):
+    """Request, in Seerr, the titles on this list that aren't in the library yet."""
+    list_id = request.path_params["list_id"]
+    if not store.get_list(list_id):
+        return go("/lists")
+    if not seerr.linked():
+        return go(f"/lists/{list_id}?n=noseerr")
+    form = await request.form()
+    wanted = store.list_wanted(list_id)
+    if form.get("scope") == "ticked":
+        ticked = {_int(str(p)[2:], -1) for p in form.getlist("item") if str(p).startswith("w:")}
+        wanted = [w for w in wanted if w["id"] in ticked]
+        if not wanted:
+            return go(f"/lists/{list_id}?n=tick")
+    else:
+        wanted = [w for w in wanted if not w["requested_at"]]
+        if not wanted:
+            return go(f"/lists/{list_id}?n=nothing")
+    out = await asyncio.to_thread(_request_wanted, wanted)
+    return go(f"/lists/{list_id}?" + urlencode({"n": "requested", **{k: v for k, v in out.items() if v}}))
 
 
 async def list_remove(request):
@@ -479,6 +553,19 @@ RESULT_TEXT = {
 }
 
 
+SEERR_NOTES = {
+    "saved": ("Seerr is linked.", False),
+    "saved_unreachable": ("Saved, but Seerr couldn't be reached at that address, so the link isn't confirmed.", True),
+    "rejected": ("Seerr rejected that API key, so nothing was saved.", True),
+    "badurl": ("That doesn't look like a web address. Try something like http://192.168.1.10:5055", True),
+    "needkey": ("Paste the Seerr API key too.", True),
+    "tested": ("Seerr accepted the saved key.", False),
+    "tested_rejected": ("Seerr rejected the saved key.", True),
+    "tested_unreachable": ("Couldn't reach Seerr at the saved address.", True),
+    "removed": ("Seerr unlinked.", False),
+}
+
+
 async def settings_page(request):
     cfg = config.load()
     q = request.query_params
@@ -488,7 +575,9 @@ async def settings_page(request):
     note_bad = q.get("result") == "rejected"
     providers = [{**p, "saved": bool(cfg.get(p["field"])), "pin_saved": bool(p["pin_field"] and cfg.get(p["pin_field"]))}
                  for p in keys.PROVIDERS]
-    return render(request, "settings.html", providers=providers, note=note, note_bad=note_bad)
+    s_text, s_bad = SEERR_NOTES.get(q.get("s", ""), ("", False))
+    return render(request, "settings.html", providers=providers, note=note, note_bad=note_bad,
+                  seerr_url=cfg.get("seerr_url", ""), seerr_saved=seerr.linked(), seerr_note=s_text, seerr_bad=s_bad)
 
 
 async def key_save(request):
@@ -526,6 +615,35 @@ async def key_remove(request):
         return Response(status_code=404)
     config.remove(p["field"], *([p["pin_field"]] if p["pin_field"] else []))
     return go(f"/settings?provider={p['id']}&action=removed&result=ok#keys")
+
+
+async def seerr_save(request):
+    form = await request.form()
+    url = seerr.normalize(form.get("url"))
+    cfg = config.load()
+    key = str(form.get("key", "")).strip() or cfg.get("seerr_key", "")
+    if not url:
+        return go("/settings?s=badurl#seerr")
+    if not key:
+        return go("/settings?s=needkey#seerr")
+    result = await asyncio.to_thread(seerr.test, url, key)
+    if result == "rejected":
+        return go("/settings?s=rejected#seerr")
+    config.update(seerr_url=url, seerr_key=key)
+    return go("/settings?s=" + ("saved" if result == "ok" else "saved_unreachable") + "#seerr")
+
+
+async def seerr_test(request):
+    cfg = config.load()
+    if not seerr.linked():
+        return go("/settings#seerr")
+    result = await asyncio.to_thread(seerr.test, cfg["seerr_url"], cfg["seerr_key"])
+    return go("/settings?s=" + ("tested" if result == "ok" else f"tested_{result}") + "#seerr")
+
+
+async def seerr_remove(request):
+    config.remove("seerr_url", "seerr_key")
+    return go("/settings?s=removed#seerr")
 
 
 async def health(request):
@@ -577,8 +695,12 @@ app = Starlette(
         Route("/lists/{list_id:int}/rename", list_rename, methods=P),
         Route("/lists/{list_id:int}/delete", list_delete, methods=P),
         Route("/lists/{list_id:int}/remove", list_remove, methods=P),
+        Route("/lists/{list_id:int}/request", list_request, methods=P),
         Route("/poster/{rating_key:int}", poster),
         Route("/settings", settings_page),
+        Route("/settings/seerr", seerr_save, methods=P),
+        Route("/settings/seerr/test", seerr_test, methods=P),
+        Route("/settings/seerr/remove", seerr_remove, methods=P),
         Route("/settings/keys/{provider}", key_save, methods=P),
         Route("/settings/keys/{provider}/test", key_test, methods=P),
         Route("/settings/keys/{provider}/remove", key_remove, methods=P),

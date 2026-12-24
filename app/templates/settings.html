@@ -25,4 +25,23 @@
   {% endif %}
 </section>
 {% endfor %}
+
+<h2 id="seerr">Seerr</h2>
+<p class="sub">Link Seerr (or Overseerr/Jellyseerr) to request titles that are on your lists but not in your library. Find the key in Seerr under Settings &rarr; General.</p>
+{% if seerr_note %}<div class="{{ 'err' if seerr_bad else 'card' }}" role="status">{{ seerr_note }}</div>{% endif %}
+<section class="card">
+  <h3>Seerr {% if seerr_saved %}<span class="status-ok">&#10003; linked</span>{% else %}<span class="status-no">not linked</span>{% endif %}</h3>
+  <form class="row" method="post" action="/settings/seerr">
+    <input name="url" value="{{ seerr_url }}" size="30" placeholder="http://192.168.1.10:5055" aria-label="Seerr address" required>
+    <input type="password" name="key" autocomplete="off" size="34" aria-label="Seerr API key"
+           placeholder="{{ 'Saved. Paste a new one to replace it' if seerr_saved else 'Paste API key' }}">
+    <button>Save</button>
+  </form>
+  {% if seerr_saved %}
+  <form class="row">
+    <button class="plain" formmethod="post" formaction="/settings/seerr/test">Test link</button>
+    <button class="plain" formmethod="post" formaction="/settings/seerr/remove">Unlink</button>
+  </form>
+  {% endif %}
+</section>
 {% endblock %}
