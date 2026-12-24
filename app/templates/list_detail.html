@@ -6,9 +6,15 @@
 <p class="sub">{{ total }} title{{ "" if total == 1 else "s" }}{% if lst.description %} &middot; {{ lst.description }}{% endif %}</p>
 {% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
 
+{% if has_subs %}
+<form class="row" method="get" action="/lists/{{ lst.id }}">
+  <label><input type="checkbox" name="hide_sub" value="1" {{ "checked" if hide_sub }} onchange="this.form.submit()"> Hide titles that are in sub-lists</label>
+  <noscript><button>Apply</button></noscript>
+</form>
+{% endif %}
 {% if rows or wanted %}
 <form method="post" action="/lists/{{ lst.id }}/remove">
-<input type="hidden" name="page" value="{{ page }}">
+<input type="hidden" name="page" value="{{ page }}">{% if hide_sub %}<input type="hidden" name="hide_sub" value="1">{% endif %}
 <table>
   <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Library</th><th>Links</th></tr>
   {% for r in rows %}
@@ -66,13 +72,13 @@
 </form>
 {% if pages > 1 %}
 <p class="row ok">
-  {% if page > 1 %}<a href="/lists/{{ lst.id }}?page={{ page - 1 }}">Previous</a>{% endif %}
+  {% if page > 1 %}<a href="/lists/{{ lst.id }}?page={{ page - 1 }}{{ "&hide_sub=1" if hide_sub }}">Previous</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="/lists/{{ lst.id }}?page={{ page + 1 }}">Next</a>{% endif %}
+  {% if page < pages %}<a href="/lists/{{ lst.id }}?page={{ page + 1 }}{{ "&hide_sub=1" if hide_sub }}">Next</a>{% endif %}
 </p>
 {% endif %}
 {% else %}
-<p>Nothing in this list yet. Open a library and tick titles, or use Search to add titles you don't have yet.</p>
+<p>{% if hide_sub %}Every title here is also in a sub-list.{% else %}Nothing in this list yet. Open a library and tick titles, or use Search to add titles you don't have yet.{% endif %}</p>
 {% endif %}
 
 <h2>Sub-lists</h2>

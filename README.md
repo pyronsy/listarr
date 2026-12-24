@@ -36,7 +36,11 @@ Update later with `docker compose pull && docker compose up -d`.
 - **Sub-lists.** On the Lists page, pick a parent when you create a list, or open any list to add a sub-list or
   move it (Rename or move). Sub-lists show as "Parent / Child" in every dropdown. They keep their own titles;
   deleting a list moves its sub-lists up one level. On a list's page, tick titles and use **Add to sub-list**
-  to copy them into one of its sub-lists (or a new one); they stay in the parent as well. List names are unique across all levels.
+  to copy them into one of its sub-lists (or a new one); they stay in the parent as well. A list that has sub-lists also gets a
+  **Hide titles that are in sub-lists** checkbox, to see only what hasn't been sorted into a sub-list yet.
+- **Lists become Plex collections.** Each sync writes every list back to Plex as a collection (one per library the list has
+  titles in, named after the list; a title in a sub-list is in both the sub-list's collection and every parent's), keeps it matching as titles are added, removed or the list is renamed or deleted, then reads
+  it back from Plex to check it matches. Needs the account that owns the server; switch it off under Settings → Plex collections. List names are unique across all levels.
 - **Seerr.** On the API keys page, link Seerr (or Overseerr/Jellyseerr) with its address and API key. Then, on
   a list, use **Request ticked in Seerr** or **Request all not yet requested** to ask for the titles that
   aren't in your library yet. Titles are sent to Seerr by TMDB ID (looked up from IMDb/TVDB IDs if you've

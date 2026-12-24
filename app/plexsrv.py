@@ -74,3 +74,74 @@ def poster(url: str, token: str, client_id: str, thumb: str, width: int):
              params={"width": width, "height": int(width * 1.5), "minSize": 1, "upscale": 0, "url": thumb})
     ctype = r.headers.get("Content-Type", "")
     return (r.content, ctype) if ctype.startswith("image/") else (None, None)
+
+
+# ---- collections (writes to Plex) ---------------------------------------------------------------------
+
+PLEX_TYPE = {"movie": 1, "show": 2}
+CHUNK = 100
+
+
+def _send(method: str, url: str, token: str, client_id: str, path: str, params=None):
+    r = requests.request(method, url.rstrip("/") + path, params=params, headers=headers(client_id, token), timeout=TIMEOUT)
+    r.raise_for_status()
+    return r
+
+
+def machine_id(url: str, token: str, client_id: str) -> str:
+    d = _get(url, token, client_id, "/").json().get("MediaContainer", {})
+    return str(d.get("machineIdentifier") or "")
+
+
+def collections(url: str, token: str, client_id: str, key: str) -> list:
+    """Collections in one library: [{id, title}]."""
+    d = _get(url, token, client_id, f"/library/sections/{key}/collections").json().get("MediaContainer", {})
+    return [{"id": str(m["ratingKey"]), "title": m.get("title") or ""} for m in d.get("Metadata") or [] if m.get("ratingKey")]
+
+
+def collection_members(url: str, token: str, client_id: str, ckey: str) -> set:
+    out, start = set(), 0
+    while True:
+        d = _get(url, token, client_id, f"/library/collections/{ckey}/children",
+                 extra={"X-Plex-Container-Start": str(start), "X-Plex-Container-Size": str(PAGE)}).json().get("MediaContainer", {})
+        batch = d.get("Metadata") or []
+        out |= {str(m["ratingKey"]) for m in batch if m.get("ratingKey")}
+        start += len(batch)
+        if not batch or start >= int(d.get("totalSize", d.get("size", 0)) or 0):
+            return out
+
+
+def _uri(machine: str, rating_keys) -> str:
+    return f"server://{machine}/com.plexapp.plugins.library/library/metadata/" + ",".join(rating_keys)
+
+
+def create_collection(url, token, client_id, machine, key, kind, title, rating_keys) -> str:
+    """Make a collection holding the first titles; returns its id."""
+    rating_keys = list(rating_keys)
+    r = _send("POST", url, token, client_id, "/library/collections",
+              {"type": PLEX_TYPE[kind], "title": title, "smart": 0, "sectionId": key, "uri": _uri(machine, rating_keys[:CHUNK])})
+    meta = (r.json().get("MediaContainer", {}).get("Metadata") or [{}])[0]
+    if not meta.get("ratingKey"):
+        raise RuntimeError("Plex didn't say which collection it created")
+    ckey = str(meta["ratingKey"])
+    add_items(url, token, client_id, machine, ckey, rating_keys[CHUNK:])
+    return ckey
+
+
+def add_items(url, token, client_id, machine, ckey, rating_keys):
+    rating_keys = list(rating_keys)
+    for i in range(0, len(rating_keys), CHUNK):
+        _send("PUT", url, token, client_id, f"/library/collections/{ckey}/items", {"uri": _uri(machine, rating_keys[i:i + CHUNK])})
+
+
+def remove_item(url, token, client_id, ckey, rating_key):
+    _send("DELETE", url, token, client_id, f"/library/collections/{ckey}/items/{rating_key}")
+
+
+def delete_collection(url, token, client_id, ckey):
+    _send("DELETE", url, token, client_id, f"/library/collections/{ckey}")
+
+
+def rename_collection(url, token, client_id, key, ckey, title):
+    _send("PUT", url, token, client_id, f"/library/sections/{key}/all",
+          {"type": 18, "id": ckey, "title.value": title, "title.locked": 1})

@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS wanted (
     imdb_id TEXT NOT NULL DEFAULT '', tmdb_id TEXT NOT NULL DEFAULT '', tvdb_id TEXT NOT NULL DEFAULT '', added_at TEXT,
     requested_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS plex_collections (
+    list_id INTEGER NOT NULL, library_key TEXT NOT NULL, collection_key TEXT NOT NULL, title TEXT NOT NULL,
+    PRIMARY KEY (list_id, library_key)
+);
 CREATE TABLE IF NOT EXISTS list_wanted (
     list_id INTEGER NOT NULL, wanted_id INTEGER NOT NULL, added_at TEXT,
     PRIMARY KEY (list_id, wanted_id)
@@ -108,6 +112,7 @@ def drop_missing(keys: list):
         if keys:
             marks = ",".join("?" * len(keys))
             c.execute(f"DELETE FROM titles WHERE library_key NOT IN ({marks})", keys)
+            c.execute(f"DELETE FROM plex_collections WHERE library_key NOT IN ({marks})", keys)
             c.execute(f"DELETE FROM libraries WHERE key NOT IN ({marks})", keys)
         else:
             c.execute("DELETE FROM titles")
@@ -116,6 +121,7 @@ def drop_missing(keys: list):
 
 def clear_all():
     with db() as c:
+        c.execute("DELETE FROM plex_collections")
         c.execute("DELETE FROM titles")
         c.execute("DELETE FROM libraries")
 
@@ -314,13 +320,24 @@ def remove_from_list(list_id: int, library_key: str, rating_keys) -> int:
             [list_id, library_key, *keys]).rowcount
 
 
-def count_list(list_id: int) -> int:
+def _not_in(exclude, alias="li") -> tuple:
+    """SQL that leaves out list entries which are also in any of the given lists."""
+    ids = [int(i) for i in exclude or ()]
+    if not ids:
+        return "", []
+    return (f" AND NOT EXISTS (SELECT 1 FROM list_items ex WHERE ex.library_key = {alias}.library_key "
+            f"AND ex.rating_key = {alias}.rating_key AND ex.list_id IN (" + ",".join("?" * len(ids)) + "))"), ids
+
+
+def count_list(list_id: int, exclude=()) -> int:
+    extra, args = _not_in(exclude)
     with db() as c:
-        return c.execute("SELECT COUNT(*) FROM list_items WHERE list_id = ?", (list_id,)).fetchone()[0]
+        return c.execute("SELECT COUNT(*) FROM list_items li WHERE li.list_id = ?" + extra, [list_id, *args]).fetchone()[0]
 
 
-def list_titles(list_id: int, offset: int = 0, limit: int = 60) -> list:
+def list_titles(list_id: int, offset: int = 0, limit: int = 60, exclude=()) -> list:
     """The titles in a list. Titles that have left the server still show (title is None) so they can be removed."""
+    extra, args = _not_in(exclude)
     with db() as c:
         return [dict(r) for r in c.execute(
             "SELECT li.library_key, li.rating_key, t.title, t.year, t.thumb, t.imdb_id, t.tmdb_id, t.tvdb_id, "
@@ -328,8 +345,8 @@ def list_titles(list_id: int, offset: int = 0, limit: int = 60) -> list:
             "FROM list_items li "
             "LEFT JOIN titles t ON t.library_key = li.library_key AND t.rating_key = li.rating_key "
             "LEFT JOIN libraries lb ON lb.key = li.library_key "
-            "WHERE li.list_id = ? ORDER BY (t.title IS NULL), t.title COLLATE NOCASE LIMIT ? OFFSET ?",
-            (list_id, limit, offset))]
+            "WHERE li.list_id = ?" + extra + " ORDER BY (t.title IS NULL), t.title COLLATE NOCASE LIMIT ? OFFSET ?",
+            [list_id, *args, limit, offset])]
 
 
 def memberships(library_key: str, rating_keys) -> dict:
@@ -360,6 +377,7 @@ def memberships_for(pairs) -> dict:
 def clear_memberships():
     """Forget which titles are in which lists (the lists themselves stay). Used when a different server is linked."""
     with db() as c:
+        c.execute("DELETE FROM plex_collections")
         c.execute("DELETE FROM list_items")
 
 
@@ -433,11 +451,15 @@ def add_external(list_id: int, item: dict) -> tuple:
         return "wanted", bool(n)
 
 
-def list_wanted(list_id: int) -> list:
+def list_wanted(list_id: int, exclude=()) -> list:
+    """Saved (not-yet-in-library) titles on a list; exclude: leave out those also on any of these lists."""
+    ids = [int(i) for i in exclude or ()]
+    extra = (" AND NOT EXISTS (SELECT 1 FROM list_wanted ex WHERE ex.wanted_id = w.id AND ex.list_id IN ("
+             + ",".join("?" * len(ids)) + "))") if ids else ""
     with db() as c:
         return [dict(r) for r in c.execute(
-            "SELECT w.* FROM wanted w JOIN list_wanted lw ON lw.wanted_id = w.id WHERE lw.list_id = ? "
-            "ORDER BY w.title COLLATE NOCASE", (list_id,))]
+            "SELECT w.* FROM wanted w JOIN list_wanted lw ON lw.wanted_id = w.id WHERE lw.list_id = ?" + extra +
+            " ORDER BY w.title COLLATE NOCASE", [list_id, *ids])]
 
 
 def remove_wanted(list_id: int, wanted_ids) -> int:
@@ -509,3 +531,41 @@ def add_wanted_to_list(list_id: int, wanted_ids) -> tuple:
         added = sum(c.execute("INSERT OR IGNORE INTO list_wanted (list_id, wanted_id, added_at) VALUES (?,?,datetime('now'))",
                               (list_id, w)).rowcount for w in valid)
         return added, len(valid) - added
+
+
+# ---- Plex collections made from lists --------------------------------------------------------------
+
+def collection_targets(library_key: str) -> dict:
+    """{list_id: (name, set of rating keys)} for lists that have titles in this library.
+    A title in a sub-list also counts for every list above it, so it ends up in each of their collections."""
+    with db() as c:
+        parent = {r["id"]: r["parent_id"] for r in c.execute("SELECT id, parent_id FROM lists")}
+        out = {}
+        for r in c.execute(
+                "SELECT l.id, l.name, li.rating_key FROM list_items li JOIN lists l ON l.id = li.list_id "
+                "JOIN titles t ON t.library_key = li.library_key AND t.rating_key = li.rating_key "
+                "WHERE li.library_key = ?", (library_key,)):
+            lid, seen = r["id"], set()
+            while lid is not None and lid not in seen and lid in parent:  # walk up; the seen set guards against a loop
+                seen.add(lid)
+                names = c.execute("SELECT name FROM lists WHERE id = ?", (lid,)).fetchone()["name"]
+                out.setdefault(lid, (names, set()))[1].add(r["rating_key"])
+                lid = parent[lid]
+        return out
+
+
+def collection_rows(library_key: str) -> dict:
+    """{list_id: (collection_key, title)} for collections Listarr made in this library."""
+    with db() as c:
+        return {r["list_id"]: (r["collection_key"], r["title"]) for r in c.execute(
+            "SELECT * FROM plex_collections WHERE library_key = ?", (library_key,))}
+
+
+def save_collection(list_id: int, library_key: str, collection_key: str, title: str):
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO plex_collections VALUES (?, ?, ?, ?)", (list_id, library_key, collection_key, title))
+
+
+def forget_collection(list_id: int, library_key: str):
+    with db() as c:
+        c.execute("DELETE FROM plex_collections WHERE list_id = ? AND library_key = ?", (list_id, library_key))

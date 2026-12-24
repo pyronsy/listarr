@@ -30,6 +30,7 @@
 
 {% if sync.error %}<div class="err">The last sync didn't finish: {{ sync.error }}</div>{% endif %}
 {% for w in sync.warnings %}<div class="err">{{ w }}</div>{% endfor %}
+{% if sync.collections and not sync.running %}<div class="card" role="status">{{ sync.collections }}</div>{% endif %}
 
 <form class="row" method="post" action="/sync">
   <button id="sync-btn" {% if sync.running %}disabled{% endif %}>Sync now</button>

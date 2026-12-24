@@ -3,11 +3,11 @@ import re
 import threading
 from datetime import datetime
 
-from . import config, plexsrv, plextv, store
+from . import collections, config, plexsrv, plextv, store
 
 BROWSABLE = ("movie", "show")  # libraries whose titles are copied; every other type is still added and counted
 
-state = {"running": False, "message": "", "error": None, "warnings": [], "matched": 0}
+state = {"running": False, "message": "", "error": None, "warnings": [], "matched": 0, "collections": ""}
 _lock = threading.Lock()
 
 
@@ -63,7 +63,7 @@ def _say(message: str):
 
 
 def _run():
-    warnings, matched = [], 0
+    warnings, matched, coll = [], 0, ""
     try:
         cid = config.client_id()
         _say("Connecting to Plex")
@@ -86,6 +86,14 @@ def _run():
                 store.save_library(lib, n, stamp=stamp)
                 warnings.append(f"{lib['title']}: {scrub(e)}")
         matched = store.reconcile()  # wanted titles that have now arrived join their lists as real titles
+        if config.load().get("push_collections", True):
+            _say("Updating Plex collections")
+            try:
+                res = collections.push(url, token, cid, [l for l in libs if l["type"] in BROWSABLE], scrub)
+                coll = collections.summary(res)
+                warnings += res["problems"]
+            except Exception as e:  # the titles are saved; only the collections step failed
+                warnings.append(f"Plex collections weren't updated: {scrub(e)}")
         config.update(last_sync=stamp)
         with _lock:
             state["error"] = None
@@ -94,7 +102,7 @@ def _run():
             state["error"] = scrub(e)
     finally:
         with _lock:
-            state.update(running=False, message="", warnings=warnings, matched=matched)
+            state.update(running=False, message="", warnings=warnings, matched=matched, collections=coll)
 
 
 def start() -> bool:

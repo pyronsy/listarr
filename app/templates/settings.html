@@ -26,6 +26,14 @@
 </section>
 {% endfor %}
 
+<h2 id="collections">Plex collections</h2>
+<p class="sub">Each sync can also write your lists back to Plex: every list becomes a collection (named after the list) in each library that has titles from it, then Listarr reads the collections back to check they match. A title in a sub-list is in the collections of both the sub-list and its parent lists. Titles you add to or remove from a list are added to or removed from that collection. A collection that already has the same name is used and made to match the list. This needs a Plex account that owns the server.</p>
+{% if coll_saved %}<div class="card" role="status">Saved.</div>{% endif %}
+<form class="row" method="post" action="/settings/collections">
+  <label><input type="checkbox" name="push" value="1" {{ "checked" if push_collections }}> Push lists to Plex as collections when syncing</label>
+  <button>Save</button>
+</form>
+
 <h2 id="seerr">Seerr</h2>
 <p class="sub">Link Seerr (or Overseerr/Jellyseerr) to request titles that are on your lists but not in your library. Find the key in Seerr under Settings &rarr; General.</p>
 {% if seerr_note %}<div class="{{ 'err' if seerr_bad else 'card' }}" role="status">{{ seerr_note }}</div>{% endif %}

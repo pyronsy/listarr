@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.9.1"
+VERSION = "2.11.1"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -440,17 +440,21 @@ async def list_detail(request):
     lst = store.get_list(list_id)
     if not lst:
         return go("/lists")
-    total = store.count_list(list_id)
-    pages = max(1, -(-total // PAGE_SIZE))
-    page = min(max(1, _int(request.query_params.get("page"), 1)), pages)
-    rows = store.list_titles(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE)
     qp = request.query_params
+    subs = store.descendants(list_id)
+    hide_sub = bool(subs) and qp.get("hide_sub") == "1"
+    exclude = subs if hide_sub else ()
+    total = store.count_list(list_id, exclude)
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(1, _int(qp.get("page"), 1)), pages)
+    rows = store.list_titles(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE, exclude)
     note, bad = LIST_NOTES.get(qp.get("n", ""), ("", False))
     if qp.get("n") == "requested":
         note, bad = request_note(qp)
     elif qp.get("n") in ("done", "created"):
         note, bad = list_note(qp)
-    wanted = store.list_wanted(list_id)
+    wanted = store.list_wanted(list_id, exclude)
+    to_request = sum(1 for w in store.list_wanted(list_id) if not w["requested_at"])
     everything = store.lists()
     banned = store.descendants(list_id) | {list_id}
     crumbs, cur, seen = [], lst, set()
@@ -463,7 +467,7 @@ async def list_detail(request):
                   wanted=wanted, crumbs=crumbs, children=[l for l in everything if l["parent_id"] == list_id],
                   parent_choices=[l for l in everything if l["id"] not in banned],
                   sub_choices=[l for l in everything if l["id"] in store.descendants(list_id)], note=note, note_bad=bad, seerr_linked=seerr.linked(),
-                  to_request=sum(1 for w in wanted if not w["requested_at"]))
+                  to_request=to_request, has_subs=bool(subs), hide_sub=hide_sub)
 
 
 async def list_rename(request):
@@ -521,7 +525,7 @@ async def list_to_sublist(request):
         return go("/lists")
     form = await request.form()
     page = _int(form.get("page"), 1)
-    here = f"/lists/{list_id}?page={page}"
+    here = f"/lists/{list_id}?page={page}" + ("&hide_sub=1" if form.get("hide_sub") == "1" else "")
     library, wanted = {}, []
     for pair in form.getlist("item"):
         pair = str(pair)
@@ -585,7 +589,7 @@ async def list_remove(request):
         if rating_key:
             store.remove_from_list(list_id, lib_key, [rating_key])
     page = _int(form.get("page"), 1)
-    return go(f"/lists/{list_id}?n=removed&page={page}")
+    return go(f"/lists/{list_id}?n=removed&page={page}" + ("&hide_sub=1" if form.get("hide_sub") == "1" else ""))
 
 
 async def poster(request):
@@ -644,7 +648,8 @@ async def settings_page(request):
                  for p in keys.PROVIDERS]
     s_text, s_bad = SEERR_NOTES.get(q.get("s", ""), ("", False))
     return render(request, "settings.html", providers=providers, note=note, note_bad=note_bad,
-                  seerr_url=cfg.get("seerr_url", ""), seerr_saved=seerr.linked(), seerr_note=s_text, seerr_bad=s_bad)
+                  seerr_url=cfg.get("seerr_url", ""), seerr_saved=seerr.linked(), seerr_note=s_text, seerr_bad=s_bad,
+                  push_collections=cfg.get("push_collections", True), coll_saved=q.get("c") == "saved")
 
 
 async def key_save(request):
@@ -713,6 +718,12 @@ async def seerr_remove(request):
     return go("/settings?s=removed#seerr")
 
 
+async def collections_setting(request):
+    form = await request.form()
+    config.update(push_collections=form.get("push") == "1")
+    return go("/settings?c=saved#collections")
+
+
 async def health(request):
     return JSONResponse({"status": "ok"})
 
@@ -769,6 +780,7 @@ app = Starlette(
         Route("/settings/seerr", seerr_save, methods=P),
         Route("/settings/seerr/test", seerr_test, methods=P),
         Route("/settings/seerr/remove", seerr_remove, methods=P),
+        Route("/settings/collections", collections_setting, methods=P),
         Route("/settings/keys/{provider}", key_save, methods=P),
         Route("/settings/keys/{provider}/test", key_test, methods=P),
         Route("/settings/keys/{provider}/remove", key_remove, methods=P),
