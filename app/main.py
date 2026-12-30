@@ -14,13 +14,13 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
-from . import config, keys, plexsrv, plextv, search, seerr, store, sync
+from . import config, keys, plexsrv, plextv, posterfetch, search, seerr, store, sync
 
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.11.1"
+VERSION = "2.13.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -224,6 +224,7 @@ async def library_select(request):
         return go("/")
     params = [(k, qp.get(k, "").strip()[:100]) for k in ("q", "list") if qp.get(k, "").strip()]
     params += [("hide", h) for h in qp.getlist("hide") if h.isdigit()]
+    params += [("hide_all", "1")] if qp.get("hide_all") == "1" else []
     return go(f"/library/{path}" + ("?" + urlencode(params) if params else ""))
 
 
@@ -250,18 +251,20 @@ async def library_page(request):
     known = {l["id"] for l in all_lists}
     hide = sorted({int(h) for h in qp.getlist("hide") if h.isdigit() and int(h) in known})
     hidden_names = [l["path"] for l in all_lists if l["id"] in hide]
+    hide_all = bool(all_lists) and qp.get("hide_all") == "1"
+    hide_arg = "all" if hide_all else hide
     page = max(1, _int(qp.get("page"), 1))
-    total = store.count_titles(keys, q, flt, hide)
+    total = store.count_titles(keys, q, flt, hide_arg)
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(page, pages)
-    rows = store.titles(keys, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt, hide)
+    rows = store.titles(keys, q, (page - 1) * PAGE_SIZE, PAGE_SIZE, flt, hide_arg)
     member = store.memberships_for([(r["library_key"], r["rating_key"]) for r in rows])
     for r in rows:
         r["lists"] = member.get((r["library_key"], r["rating_key"]), [])
         r["library_title"] = names.get(r["library_key"], "")
 
     def link(n):
-        params = [(k, v) for k, v in (("q", q), ("list", flt)) if v] + [("hide", h) for h in hide]
+        params = [(k, v) for k, v in (("q", q), ("list", flt)) if v] + [("hide", h) for h in hide] + ([("hide_all", "1")] if hide_all else [])
         if n > 1:
             params.append(("page", n))
         return f"/library/{path}" + ("?" + urlencode(params) if params else "")
@@ -270,7 +273,7 @@ async def library_page(request):
     flt_name = next((l["path"] for l in all_lists if str(l["id"]) == flt_id), "")
     return render(request, "library.html", lib=lib, multi=multi, everything=everything, selected=set(keys),
                   all_selected=path == "all", rows=rows, q=q, page=page, pages=pages, total=total,
-                  lists=all_lists, flt=flt, flt_name=flt_name, hide=hide, hidden_names=hidden_names, back=link(page),
+                  lists=all_lists, flt=flt, flt_name=flt_name, hide=hide, hide_all=hide_all, hidden_names=hidden_names, back=link(page),
                   prev_url=link(page - 1), next_url=link(page + 1), note=note, note_bad=note_bad)
 
 
@@ -397,6 +400,12 @@ LIST_NOTES = {
     "tick": ("Tick at least one title that isn't in your library yet.", True),
     "pick": ("Tick at least one title first.", True),
     "nolist": ("That isn't a sub-list of this list.", True),
+    "posterok": ("Poster saved. It goes to Plex on the next sync.", False),
+    "posterbad": ("That wasn't a JPEG, PNG or WebP image under 5 MB.", True),
+    "urlok": ("Link saved. The image is downloaded and sent to Plex on the next sync.", False),
+    "urlbad": ("That isn't a valid http or https link.", True),
+    "urlremoved": ("Poster link removed.", False),
+    "posterdel": ("Poster removed. Plex keeps the one it already has until you change it there.", False),
 }
 
 
@@ -467,7 +476,51 @@ async def list_detail(request):
                   wanted=wanted, crumbs=crumbs, children=[l for l in everything if l["parent_id"] == list_id],
                   parent_choices=[l for l in everything if l["id"] not in banned],
                   sub_choices=[l for l in everything if l["id"] in store.descendants(list_id)], note=note, note_bad=bad, seerr_linked=seerr.linked(),
-                  to_request=to_request, has_subs=bool(subs), hide_sub=hide_sub)
+                  to_request=to_request, has_subs=bool(subs), hide_sub=hide_sub,
+                  has_poster=store.has_poster(list_id), poster_url=store.get_poster_url(list_id))
+
+
+async def list_poster_upload(request):
+    list_id = request.path_params["list_id"]
+    if not store.get_list(list_id):
+        return go("/lists")
+    form = await request.form()
+    up = form.get("poster")
+    data = b""
+    if up is not None and hasattr(up, "read"):
+        data = await up.read(store.MAX_POSTER + 1)
+    ok = bool(data) and store.set_poster(list_id, data)
+    if ok:
+        store.set_poster_url(list_id, "")  # an uploaded image replaces any link, or the next sync would swap it back
+    return go(f"/lists/{list_id}?n=" + ("posterok" if ok else "posterbad"))
+
+
+async def list_poster_link(request):
+    list_id = request.path_params["list_id"]
+    if not store.get_list(list_id):
+        return go("/lists")
+    form = await request.form()
+    raw = str(form.get("poster_url", "")).strip()
+    url = posterfetch.clean_url(raw)
+    if raw and not url:
+        return go(f"/lists/{list_id}?n=urlbad")
+    store.set_poster_url(list_id, url)
+    return go(f"/lists/{list_id}?n=" + ("urlok" if url else "urlremoved"))
+
+
+async def list_poster_remove(request):
+    list_id = request.path_params["list_id"]
+    store.remove_poster(list_id)
+    store.set_poster_url(list_id, "")
+    return go(f"/lists/{list_id}?n=posterdel")
+
+
+async def list_poster_image(request):
+    p = store.get_poster(request.path_params["list_id"])
+    if not p:
+        return Response(status_code=404)
+    return Response(p[1], media_type=p[0], headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+                                                    "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 async def list_rename(request):
@@ -771,6 +824,10 @@ app = Starlette(
         Route("/lists/create", lists_create, methods=P),
         Route("/lists/{list_id:int}", list_detail),
         Route("/lists/{list_id:int}/rename", list_rename, methods=P),
+        Route("/lists/{list_id:int}/poster", list_poster_upload, methods=P),
+        Route("/lists/{list_id:int}/poster-link", list_poster_link, methods=P),
+        Route("/lists/{list_id:int}/poster/remove", list_poster_remove, methods=P),
+        Route("/lists/{list_id:int}/poster.img", list_poster_image),
         Route("/lists/{list_id:int}/delete", list_delete, methods=P),
         Route("/lists/{list_id:int}/remove", list_remove, methods=P),
         Route("/lists/{list_id:int}/request", list_request, methods=P),

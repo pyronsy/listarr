@@ -14,7 +14,7 @@
   <label><input type="checkbox" name="lib" value="{{ l.key }}" {{ "checked" if l.key in selected }}> {{ l.title }}</label>
   {% endfor %}
   <input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="list" value="{{ flt }}">
-  {% for h in hide %}<input type="hidden" name="hide" value="{{ h }}">{% endfor %}
+  {% for h in hide %}<input type="hidden" name="hide" value="{{ h }}">{% endfor %}{% if hide_all %}<input type="hidden" name="hide_all" value="1">{% endif %}
   <button>Show</button>
 </form>
 
@@ -30,15 +30,16 @@
     </optgroup>{% endif %}
   </select>
   {% if lists %}
-  <details class="hide-lists"{{ " open" if hide }}>
-    <summary>Hide titles in lists{% if hide %} ({{ hide|length }}){% endif %}</summary>
+  <details class="hide-lists"{{ " open" if hide or hide_all }}>
+    <summary>Hide titles in lists{% if hide_all %} (all){% elif hide %} ({{ hide|length }}){% endif %}</summary>
     <div class="hide-box">
+      <label><input type="checkbox" name="hide_all" value="1" {{ "checked" if hide_all }}> <strong>Hide all in list</strong> (every title that is in any list)</label>
       {% for l in lists %}<label><input type="checkbox" name="hide" value="{{ l.id }}" {{ "checked" if l.id in hide }}> {{ l.path }}</label>{% endfor %}
     </div>
   </details>
   {% endif %}
   <button>Apply</button>
-  {% if q or flt or hide %}<a href="/library/{{ lib.key }}">Clear</a>{% endif %}
+  {% if q or flt or hide or hide_all %}<a href="/library/{{ lib.key }}">Clear</a>{% endif %}
 </form>
 
 {% if rows %}
@@ -89,7 +90,7 @@
 })();
 </script>
 {% else %}
-<p>No titles{% if q or flt or hide %} match that filter{% endif %}.</p>
+<p>No titles{% if q or flt or hide or hide_all %} match that filter{% endif %}.</p>
 {% endif %}
 <script>
 (function () {

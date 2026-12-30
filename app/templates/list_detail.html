@@ -95,6 +95,20 @@
   <button>Create sub-list</button>
 </form>
 
+<h2>Plex collection poster</h2>
+<p class="sub">Optional. When this list is written to Plex as a collection, this image becomes the collection's poster (JPEG, PNG or WebP, up to 5 MB). Without one, Plex makes its own. Each list has its own poster; a sub-list doesn't use its parent's.</p>
+{% if has_poster %}<p><img src="/lists/{{ lst.id }}/poster.img" alt="Current poster for {{ lst.name }}" style="max-height:180px;border-radius:6px"></p>{% endif %}
+<form class="row" method="post" action="/lists/{{ lst.id }}/poster" enctype="multipart/form-data">
+  <input type="file" name="poster" accept="image/jpeg,image/png,image/webp" aria-label="Poster image" required>
+  <button>{{ "Replace poster" if has_poster else "Upload poster" }}</button>
+</form>
+<form class="row" method="post" action="/lists/{{ lst.id }}/poster-link">
+  <input type="url" name="poster_url" value="{{ poster_url }}" maxlength="500" placeholder="Or paste a link to an image on the web" aria-label="Poster image link" style="min-width:20em">
+  <button>{{ "Update link" if poster_url else "Save link" }}</button>
+</form>
+{% if poster_url %}<p class="sub">Downloaded again on every sync, so changing the image at that link changes the poster. Clear the box and save to stop.</p>{% endif %}
+{% if has_poster %}<form class="row" method="post" action="/lists/{{ lst.id }}/poster/remove"><button class="plain">Remove poster</button></form>{% endif %}
+
 <h2>Rename or move</h2>
 <form class="row" method="post" action="/lists/{{ lst.id }}/rename">
   <input name="name" value="{{ lst.name }}" maxlength="100" aria-label="List name" required>

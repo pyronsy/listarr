@@ -145,3 +145,11 @@ def delete_collection(url, token, client_id, ckey):
 def rename_collection(url, token, client_id, key, ckey, title):
     _send("PUT", url, token, client_id, f"/library/sections/{key}/all",
           {"type": 18, "id": ckey, "title.value": title, "title.locked": 1})
+
+
+def upload_poster(url, token, client_id, ckey, data: bytes, mime: str):
+    """Set the collection's poster to this image and make it the chosen one."""
+    h = headers(client_id, token)
+    h["Content-Type"] = mime
+    r = requests.post(url.rstrip("/") + f"/library/metadata/{ckey}/posters", data=data, headers=h, timeout=TIMEOUT * 2)
+    r.raise_for_status()

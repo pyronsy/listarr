@@ -36,7 +36,12 @@ CREATE TABLE IF NOT EXISTS wanted (
 );
 CREATE TABLE IF NOT EXISTS plex_collections (
     list_id INTEGER NOT NULL, library_key TEXT NOT NULL, collection_key TEXT NOT NULL, title TEXT NOT NULL,
+    poster_sig TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (list_id, library_key)
+);
+CREATE TABLE IF NOT EXISTS list_poster_urls (list_id INTEGER PRIMARY KEY, url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS list_posters (
+    list_id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, sig TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS list_wanted (
     list_id INTEGER NOT NULL, wanted_id INTEGER NOT NULL, added_at TEXT,
@@ -69,6 +74,8 @@ def _upgrade(c):
     wanted = {r["name"] for r in c.execute("PRAGMA table_info(wanted)")}
     if "requested_at" not in wanted:
         c.execute("ALTER TABLE wanted ADD COLUMN requested_at TEXT NOT NULL DEFAULT ''")
+    if "poster_sig" not in {r["name"] for r in c.execute("PRAGMA table_info(plex_collections)")}:
+        c.execute("ALTER TABLE plex_collections ADD COLUMN poster_sig TEXT NOT NULL DEFAULT ''")
     have = {r["name"] for r in c.execute("PRAGMA table_info(lists)")}
     for col, decl in (("description", "TEXT NOT NULL DEFAULT ''"), ("created_at", "TEXT"), ("parent_id", "INTEGER")):
         if col not in have:
@@ -145,7 +152,10 @@ def _filter(list_filter: str):
 
 
 def _hide(hide) -> tuple:
-    """SQL that leaves out titles that are in any of the given lists."""
+    """SQL that leaves out titles that are in any of the given lists; "all" leaves out titles that are in any list."""
+    if hide == "all":
+        return (" AND NOT EXISTS (SELECT 1 FROM list_items lh WHERE lh.library_key = t.library_key "
+                "AND lh.rating_key = t.rating_key)"), []
     ids = [int(i) for i in hide or ()]
     if not ids:
         return "", []
@@ -288,6 +298,8 @@ def delete_list(list_id: int):
         c.execute("UPDATE lists SET parent_id = (SELECT parent_id FROM lists WHERE id = ?) WHERE parent_id = ?", (list_id, list_id))
         c.execute("DELETE FROM list_items WHERE list_id = ?", (list_id,))
         c.execute("DELETE FROM list_wanted WHERE list_id = ?", (list_id,))
+        c.execute("DELETE FROM list_posters WHERE list_id = ?", (list_id,))
+        c.execute("DELETE FROM list_poster_urls WHERE list_id = ?", (list_id,))
         c.execute("DELETE FROM lists WHERE id = ?", (list_id,))
         _drop_orphans(c)
 
@@ -555,17 +567,84 @@ def collection_targets(library_key: str) -> dict:
 
 
 def collection_rows(library_key: str) -> dict:
-    """{list_id: (collection_key, title)} for collections Listarr made in this library."""
+    """{list_id: (collection_key, title, poster_sig)} for collections Listarr made in this library."""
     with db() as c:
-        return {r["list_id"]: (r["collection_key"], r["title"]) for r in c.execute(
+        return {r["list_id"]: (r["collection_key"], r["title"], r["poster_sig"]) for r in c.execute(
             "SELECT * FROM plex_collections WHERE library_key = ?", (library_key,))}
 
 
-def save_collection(list_id: int, library_key: str, collection_key: str, title: str):
+def save_collection(list_id: int, library_key: str, collection_key: str, title: str, poster_sig: str = ""):
     with db() as c:
-        c.execute("INSERT OR REPLACE INTO plex_collections VALUES (?, ?, ?, ?)", (list_id, library_key, collection_key, title))
+        c.execute("INSERT OR REPLACE INTO plex_collections (list_id, library_key, collection_key, title, poster_sig) "
+                  "VALUES (?, ?, ?, ?, ?)", (list_id, library_key, collection_key, title, poster_sig))
 
 
 def forget_collection(list_id: int, library_key: str):
     with db() as c:
         c.execute("DELETE FROM plex_collections WHERE list_id = ? AND library_key = ?", (list_id, library_key))
+
+
+# ---- custom list posters (pushed to Plex as the collection poster) -----------------------------------
+
+MAX_POSTER = 5 * 1024 * 1024
+
+
+def image_type(data: bytes) -> str:
+    """The real type of an image from its first bytes (never from the file name or what the browser claimed)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def set_poster(list_id: int, data: bytes) -> bool:
+    """Save a poster for a list. False if it isn't a JPEG, PNG or WebP image under 5 MB."""
+    import hashlib
+    mime = image_type(data)
+    if not mime or len(data) > MAX_POSTER or not get_list(list_id):
+        return False
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO list_posters VALUES (?, ?, ?, ?)", (list_id, mime, data, hashlib.sha1(data).hexdigest()))
+    return True
+
+
+def get_poster(list_id: int):
+    """(mime, bytes, sig) or None."""
+    with db() as c:
+        r = c.execute("SELECT mime, data, sig FROM list_posters WHERE list_id = ?", (list_id,)).fetchone()
+        return (r["mime"], bytes(r["data"]), r["sig"]) if r else None
+
+
+def has_poster(list_id: int) -> bool:
+    with db() as c:
+        return c.execute("SELECT 1 FROM list_posters WHERE list_id = ?", (list_id,)).fetchone() is not None
+
+
+def remove_poster(list_id: int):
+    with db() as c:
+        c.execute("DELETE FROM list_posters WHERE list_id = ?", (list_id,))
+
+
+def set_poster_url(list_id: int, url: str):
+    """Remember a web link to download the list's poster from on each sync ('' forgets it)."""
+    with db() as c:
+        if url:
+            c.execute("INSERT OR REPLACE INTO list_poster_urls VALUES (?, ?)", (list_id, url))
+        else:
+            c.execute("DELETE FROM list_poster_urls WHERE list_id = ?", (list_id,))
+
+
+def get_poster_url(list_id: int) -> str:
+    with db() as c:
+        r = c.execute("SELECT url FROM list_poster_urls WHERE list_id = ?", (list_id,)).fetchone()
+        return r["url"] if r else ""
+
+
+def poster_urls() -> dict:
+    """{list_id: (name, url)} for lists that have a poster link."""
+    with db() as c:
+        return {r["id"]: (r["name"], r["url"]) for r in c.execute(
+            "SELECT l.id, l.name, p.url FROM list_poster_urls p JOIN lists l ON l.id = p.list_id")}

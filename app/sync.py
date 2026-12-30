@@ -3,7 +3,7 @@ import re
 import threading
 from datetime import datetime
 
-from . import collections, config, plexsrv, plextv, store
+from . import config, plex_collections, plexsrv, plextv, store
 
 BROWSABLE = ("movie", "show")  # libraries whose titles are copied; every other type is still added and counted
 
@@ -89,8 +89,8 @@ def _run():
         if config.load().get("push_collections", True):
             _say("Updating Plex collections")
             try:
-                res = collections.push(url, token, cid, [l for l in libs if l["type"] in BROWSABLE], scrub)
-                coll = collections.summary(res)
+                res = plex_collections.push(url, token, cid, [l for l in libs if l["type"] in BROWSABLE], scrub)
+                coll = plex_collections.summary(res)
                 warnings += res["problems"]
             except Exception as e:  # the titles are saved; only the collections step failed
                 warnings.append(f"Plex collections weren't updated: {scrub(e)}")
