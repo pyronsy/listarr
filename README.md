@@ -38,6 +38,8 @@ Update later with `docker compose pull && docker compose up -d`.
   deleting a list moves its sub-lists up one level. On a list's page, tick titles and use **Add to sub-list**
   to copy them into one of its sub-lists (or a new one); they stay in the parent as well. A list that has sub-lists also gets a
   **Hide titles that are in sub-lists** checkbox, to see only what hasn't been sorted into a sub-list yet.
+  The **Missing** tab lists every saved title that isn't in your library yet, with the lists it is on, a Request button for each, a **Request all** button at the top, and tick boxes to remove titles from all their lists.
+  Click the **Title** or **Year** column heading on a list page to sort by it (click again to reverse); titles you don't have yet are sorted in with the rest.
 - **Lists become Plex collections.** Each sync writes every list back to Plex as a collection (one per library the list has
   titles in, named after the list; a title in a sub-list is in both the sub-list's collection and every parent's), keeps it matching as titles are added, removed or the list is renamed or deleted, then reads
   it back from Plex to check it matches. Needs the account that owns the server; switch it off under Settings → Plex collections.

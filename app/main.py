@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.13.1"
+VERSION = "2.15.0"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -30,7 +30,8 @@ def go(url: str):
 
 def render(request, name: str, **ctx):
     can_browse = any(l["type"] in sync.BROWSABLE for l in store.libraries())
-    return templates.TemplateResponse(request, name, {"version": VERSION, "can_browse": can_browse, **ctx})
+    return templates.TemplateResponse(request, name, {"version": VERSION, "can_browse": can_browse,
+                                                      "missing_total": store.missing_count(), **ctx})
 
 
 async def origin_check(request, call_next):
@@ -445,6 +446,16 @@ async def lists_create(request):
     return go(f"{back}?n=" + (("subcreated" if parent else "created") if created else "exists"))
 
 
+def _view(hide_sub: bool, sort: str, desc: bool) -> str:
+    """The parts of a list page's address that keep its view (hide setting and sort order) when moving between pages."""
+    return ("&hide_sub=1" if hide_sub else "") + (f"&sort={sort}" if sort != "title" else "") + ("&dir=desc" if desc else "")
+
+
+def _view_from(form) -> str:
+    sort = form.get("sort") if form.get("sort") in ("title", "year") else "title"
+    return _view(form.get("hide_sub") == "1", sort, form.get("dir") == "desc")
+
+
 async def list_detail(request):
     list_id = request.path_params["list_id"]
     lst = store.get_list(list_id)
@@ -454,16 +465,18 @@ async def list_detail(request):
     subs = store.descendants(list_id)
     hide_sub = bool(subs) and qp.get("hide_sub") == "1"
     exclude = subs if hide_sub else ()
-    total = store.count_list(list_id, exclude)
+    sort = qp.get("sort") if qp.get("sort") in ("title", "year") else "title"
+    desc = qp.get("dir") == "desc"
+    wanted = store.list_wanted(list_id, exclude)
+    total = store.count_list(list_id, exclude) + len(wanted)
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(max(1, _int(qp.get("page"), 1)), pages)
-    rows = store.list_titles(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE, exclude)
+    rows = store.list_entries(list_id, (page - 1) * PAGE_SIZE, PAGE_SIZE, sort, desc, exclude)
     note, bad = LIST_NOTES.get(qp.get("n", ""), ("", False))
     if qp.get("n") == "requested":
         note, bad = request_note(qp)
     elif qp.get("n") in ("done", "created"):
         note, bad = list_note(qp)
-    wanted = store.list_wanted(list_id, exclude)
     to_request = sum(1 for w in store.list_wanted(list_id) if not w["requested_at"])
     everything = store.lists()
     banned = store.descendants(list_id) | {list_id}
@@ -473,11 +486,12 @@ async def list_detail(request):
         cur = next((l for l in everything if l["id"] == cur["parent_id"]), None)
         if cur:
             crumbs.insert(0, cur)
-    return render(request, "list_detail.html", lst=lst, rows=rows, total=total + len(wanted), page=page, pages=pages,
+    return render(request, "list_detail.html", lst=lst, rows=rows, total=total, page=page, pages=pages,
                   wanted=wanted, crumbs=crumbs, children=[l for l in everything if l["parent_id"] == list_id],
                   parent_choices=[l for l in everything if l["id"] not in banned],
                   sub_choices=[l for l in everything if l["id"] in store.descendants(list_id)], note=note, note_bad=bad, seerr_linked=seerr.linked(),
-                  to_request=to_request, has_subs=bool(subs), hide_sub=hide_sub,
+                  to_request=to_request, has_subs=bool(subs), hide_sub=hide_sub, sort=sort, desc=desc,
+                  view=_view(hide_sub, sort, desc),
                   has_poster=store.has_poster(list_id), poster_url=store.get_poster_url(list_id))
 
 
@@ -579,7 +593,7 @@ async def list_to_sublist(request):
         return go("/lists")
     form = await request.form()
     page = _int(form.get("page"), 1)
-    here = f"/lists/{list_id}?page={page}" + ("&hide_sub=1" if form.get("hide_sub") == "1" else "")
+    here = f"/lists/{list_id}?page={page}" + _view_from(form)
     library, wanted = {}, []
     for pair in form.getlist("item"):
         pair = str(pair)
@@ -634,6 +648,59 @@ async def list_request(request):
     return go(f"/lists/{list_id}?" + urlencode({"n": "requested", **{k: v for k, v in out.items() if v}}))
 
 
+MISSING_NOTES = {
+    "noseerr": ("Link Seerr on the API keys page first.", True),
+    "nothing": ("Nothing to request: every missing title is already requested.", False),
+    "tick": ("Tick at least one title first.", True),
+    "removed": ("Removed from all lists.", False),
+}
+
+
+async def missing_page(request):
+    qp = request.query_params
+    total = store.missing_count()
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(1, _int(qp.get("page"), 1)), pages)
+    rows = store.missing_entries((page - 1) * PAGE_SIZE, PAGE_SIZE)
+    note, bad = MISSING_NOTES.get(qp.get("n", ""), ("", False))
+    if qp.get("n") == "requested":
+        note, bad = request_note(qp)
+    return render(request, "missing.html", rows=rows, total=total, page=page, pages=pages, note=note, note_bad=bad,
+                  seerr_linked=seerr.linked(), to_request=len(store.missing_unrequested()))
+
+
+async def missing_request(request):
+    """Request missing titles in Seerr: one (the row's button), the ticked ones, or all that aren't requested yet."""
+    form = await request.form()
+    page = _int(form.get("page"), 1)
+    here = f"/missing?page={page}"
+    if not seerr.linked():
+        return go(here + "&n=noseerr")
+    if form.get("one"):
+        wanted = store.missing_by_id([_int(form.get("one"), -1)])
+        if not wanted:
+            return go(here + "&n=tick")
+    elif form.get("scope") == "ticked":
+        wanted = store.missing_by_id([_int(str(p)[2:], -1) for p in form.getlist("item") if str(p).startswith("w:")])
+        if not wanted:
+            return go(here + "&n=tick")
+    else:
+        wanted = store.missing_unrequested()
+        if not wanted:
+            return go(here + "&n=nothing")
+    out = await asyncio.to_thread(_request_wanted, wanted)
+    return go(here + "&" + urlencode({"n": "requested", **{k: v for k, v in out.items() if v}}))
+
+
+async def missing_remove(request):
+    form = await request.form()
+    ids = [_int(str(p)[2:], -1) for p in form.getlist("item") if str(p).startswith("w:")]
+    page = _int(form.get("page"), 1)
+    if not store.delete_wanted([i for i in ids if i > 0]):
+        return go(f"/missing?page={page}&n=tick")
+    return go(f"/missing?page={page}&n=removed")
+
+
 async def list_remove(request):
     list_id = request.path_params["list_id"]
     form = await request.form()
@@ -643,7 +710,7 @@ async def list_remove(request):
         if rating_key:
             store.remove_from_list(list_id, lib_key, [rating_key])
     page = _int(form.get("page"), 1)
-    return go(f"/lists/{list_id}?n=removed&page={page}" + ("&hide_sub=1" if form.get("hide_sub") == "1" else ""))
+    return go(f"/lists/{list_id}?n=removed&page={page}" + _view_from(form))
 
 
 async def poster(request):
@@ -819,6 +886,9 @@ app = Starlette(
         Route("/library-select", library_select),
         Route("/library/{key}", library_page),
         Route("/search", search_page),
+        Route("/missing", missing_page),
+        Route("/missing/request", missing_request, methods=P),
+        Route("/missing/remove", missing_remove, methods=P),
         Route("/lists/add", lists_add, methods=P),
         Route("/lists/add-external", lists_add_external, methods=P),
         Route("/lists", lists_page),

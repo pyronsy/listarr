@@ -49,7 +49,7 @@ details.hide-lists summary{cursor:pointer;padding:7px 10px;border:1px solid var(
 <body>
 <header>
 <a class="brand" href="/">Listarr</a>
-<nav><a href="/">Home</a>{% if can_browse %}<a href="/library/all">Browse</a>{% endif %}<a href="/search">Search</a><a href="/lists">Lists</a><a href="/settings">API keys</a></nav>
+<nav><a href="/">Home</a>{% if can_browse %}<a href="/library/all">Browse</a>{% endif %}<a href="/search">Search</a><a href="/lists">Lists</a><a href="/missing">Missing{% if missing_total %} ({{ missing_total }}){% endif %}</a><a href="/settings">API keys</a></nav>
 </header>
 <main>{% block content %}{% endblock %}</main>
 <footer class="ok" style="text-align:center;padding:0 0 24px">Listarr {{ version }}</footer>

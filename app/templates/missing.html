@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_links.html" import links %}
+{% block content %}
+<h1>Missing titles</h1>
+<p class="sub">{{ total }} title{{ "" if total == 1 else "s" }} on your lists that aren't in your library yet. They join their lists automatically when a sync finds them.</p>
+{% if note %}<div class="{{ 'err' if note_bad else 'good' }}" role="status">{{ note }}</div>{% endif %}
+
+{% if rows %}
+<form method="post" action="/missing/request">
+<input type="hidden" name="page" value="{{ page }}">
+<p class="row">
+  {% if seerr_linked %}
+  <button name="scope" value="all" {{ "disabled" if not to_request }}>Request all not yet requested ({{ to_request }})</button>
+  <button class="plain" name="scope" value="ticked">Request ticked in Seerr</button>
+  {% else %}
+  <span class="ok">To request these, <a href="/settings#seerr">link Seerr</a> first.</span>
+  {% endif %}
+  <button class="plain" formaction="/missing/remove" onclick="return confirm('Remove the ticked titles from all of their lists?')">Remove ticked from lists</button>
+</p>
+<table>
+  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Type</th><th>On lists</th><th>Links</th><th></th></tr>
+  {% for w in rows %}
+  <tr>
+    <td class="check"><input type="checkbox" name="item" value="w:{{ w.id }}" aria-label="Select {{ w.title }}"></td>
+    <td>{% if w.poster %}<img class="thumb" src="{{ w.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
+    <td>{{ w.title }}{% if w.requested_at %}<div class="ok"><span class="badge">Requested in Seerr</span></div>{% endif %}</td>
+    <td>{{ w.year or "" }}</td>
+    <td class="ok">{{ "TV show" if w.kind == "show" else "Movie" }}</td>
+    <td class="ok">{% for l in w.lists %}<a href="/lists/{{ l.id }}">{{ l.name }}</a>{{ ", " if not loop.last }}{% endfor %}</td>
+    <td class="ok">{{ links(w.kind, w.imdb_id, w.tmdb_id, w.tvdb_id) }}</td>
+    <td>{% if seerr_linked and not w.requested_at %}<button class="plain" name="one" value="{{ w.id }}">Request</button>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</form>
+{% if pages > 1 %}
+<p class="row ok">
+  {% if page > 1 %}<a href="/missing?page={{ page - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="/missing?page={{ page + 1 }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% else %}
+<p>Nothing is missing. Titles you add to a list from Search that aren't in your library show up here.</p>
+{% endif %}
+{% endblock %}

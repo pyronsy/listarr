@@ -361,6 +361,30 @@ def list_titles(list_id: int, offset: int = 0, limit: int = 60, exclude=()) -> l
             [list_id, *args, limit, offset])]
 
 
+def list_entries(list_id: int, offset: int = 0, limit: int = 60, sort: str = "title", desc: bool = False, exclude=()) -> list:
+    """Everything on a list, titles in the library and titles not in it yet, as one list sorted by title or year.
+    Titles with no name (gone from the server) or no year always come last."""
+    extra, args = _not_in(exclude)
+    ids = [int(i) for i in exclude or ()]
+    w_extra = (" AND NOT EXISTS (SELECT 1 FROM list_wanted ex WHERE ex.wanted_id = w.id AND ex.list_id IN ("
+               + ",".join("?" * len(ids)) + "))") if ids else ""
+    way = "DESC" if desc else "ASC"
+    order = ("(year IS NULL), year " + way + ", title COLLATE NOCASE") if sort == "year" else ("title COLLATE NOCASE " + way)
+    sql = ("SELECT * FROM ("
+           "SELECT 0 AS is_wanted, li.library_key AS library_key, li.rating_key AS rating_key, 0 AS wanted_id, "
+           "t.title AS title, t.year AS year, t.thumb AS thumb, '' AS poster, t.imdb_id AS imdb_id, t.tmdb_id AS tmdb_id, "
+           "t.tvdb_id AS tvdb_id, lb.title AS library_title, lb.type AS kind, '' AS requested_at "
+           "FROM list_items li LEFT JOIN titles t ON t.library_key = li.library_key AND t.rating_key = li.rating_key "
+           "LEFT JOIN libraries lb ON lb.key = li.library_key WHERE li.list_id = ?" + extra +
+           " UNION ALL "
+           "SELECT 1, '', '', w.id, w.title, w.year, '', w.poster, w.imdb_id, w.tmdb_id, w.tvdb_id, "
+           "CASE w.kind WHEN 'show' THEN 'TV shows' ELSE 'Movies' END, w.kind, w.requested_at "
+           "FROM wanted w JOIN list_wanted lw ON lw.wanted_id = w.id WHERE lw.list_id = ?" + w_extra +
+           ") ORDER BY (title IS NULL), " + order + ", title COLLATE NOCASE, is_wanted, rating_key, wanted_id LIMIT ? OFFSET ?")
+    with db() as c:
+        return [dict(r) for r in c.execute(sql, [list_id, *args, list_id, *ids, limit, offset])]
+
+
 def memberships(library_key: str, rating_keys) -> dict:
     """rating_key -> the lists that title is in."""
     keys = [str(k) for k in rating_keys]
@@ -648,3 +672,51 @@ def poster_urls() -> dict:
     with db() as c:
         return {r["id"]: (r["name"], r["url"]) for r in c.execute(
             "SELECT l.id, l.name, p.url FROM list_poster_urls p JOIN lists l ON l.id = p.list_id")}
+
+
+# ---- the Missing page: every saved title that isn't in the library yet ----------------------------------
+
+def missing_count() -> int:
+    with db() as c:
+        return c.execute("SELECT COUNT(*) FROM wanted").fetchone()[0]
+
+
+def missing_entries(offset: int = 0, limit: int = 60) -> list:
+    """Saved titles not in the library, by name, each with the lists it is on: [{..., lists: [{id, name}]}]."""
+    with db() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM wanted ORDER BY title COLLATE NOCASE, id LIMIT ? OFFSET ?", (limit, offset))]
+        if rows:
+            ids = [r["id"] for r in rows]
+            by = {}
+            for r in c.execute("SELECT lw.wanted_id, l.id, l.name FROM list_wanted lw JOIN lists l ON l.id = lw.list_id "
+                               "WHERE lw.wanted_id IN (" + ",".join("?" * len(ids)) + ") ORDER BY l.name COLLATE NOCASE", ids):
+                by.setdefault(r["wanted_id"], []).append({"id": r["id"], "name": r["name"]})
+            for r in rows:
+                r["lists"] = by.get(r["id"], [])
+        return rows
+
+
+def missing_by_id(wanted_ids) -> list:
+    ids = list(dict.fromkeys(int(i) for i in wanted_ids))[:500]
+    if not ids:
+        return []
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM wanted WHERE id IN (" + ",".join("?" * len(ids)) + ") ORDER BY title COLLATE NOCASE", ids)]
+
+
+def missing_unrequested() -> list:
+    with db() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM wanted WHERE requested_at = '' ORDER BY title COLLATE NOCASE, id")]
+
+
+def delete_wanted(wanted_ids) -> int:
+    """Take saved titles off every list they are on and forget them."""
+    ids = list(dict.fromkeys(int(i) for i in wanted_ids))[:500]
+    if not ids:
+        return 0
+    marks = ",".join("?" * len(ids))
+    with db() as c:
+        c.execute(f"DELETE FROM list_wanted WHERE wanted_id IN ({marks})", ids)
+        return c.execute(f"DELETE FROM wanted WHERE id IN ({marks})", ids).rowcount

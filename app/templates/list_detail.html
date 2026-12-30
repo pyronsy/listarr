@@ -8,17 +8,26 @@
 
 {% if has_subs %}
 <form class="row" method="get" action="/lists/{{ lst.id }}">
+  {% if sort != "title" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}{% if desc %}<input type="hidden" name="dir" value="desc">{% endif %}
   <label><input type="checkbox" name="hide_sub" value="1" {{ "checked" if hide_sub }} onchange="this.form.submit()"> Hide titles that are in sub-lists</label>
   <noscript><button>Apply</button></noscript>
 </form>
 {% endif %}
 {% if rows or wanted %}
 <form method="post" action="/lists/{{ lst.id }}/remove">
-<input type="hidden" name="page" value="{{ page }}">{% if hide_sub %}<input type="hidden" name="hide_sub" value="1">{% endif %}
+<input type="hidden" name="page" value="{{ page }}">{% if hide_sub %}<input type="hidden" name="hide_sub" value="1">{% endif %}{% if sort != "title" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}{% if desc %}<input type="hidden" name="dir" value="desc">{% endif %}
 <table>
-  <tr><th class="check"></th><th></th><th>Title</th><th>Year</th><th>Library</th><th>Links</th></tr>
+  <tr><th class="check"></th><th></th>
+    {% macro sorter(key, label) %}<th aria-sort="{{ ('descending' if desc else 'ascending') if sort == key else 'none' }}"><a href="/lists/{{ lst.id }}?sort={{ key }}&amp;dir={{ 'asc' if (sort == key and desc) else ('desc' if sort == key else 'asc') }}{{ '&amp;hide_sub=1' if hide_sub }}" title="Sort by {{ label|lower }}">{{ label }}{% if sort == key %} {{ ("&#9660;" if desc else "&#9650;")|safe }}{% endif %}</a></th>{% endmacro %}
+    {{ sorter("title", "Title") }}{{ sorter("year", "Year") }}<th>Library</th><th>Links</th></tr>
   {% for r in rows %}
   <tr>
+    {% if r.is_wanted %}
+    <td class="check"><input type="checkbox" name="item" value="w:{{ r.wanted_id }}" aria-label="Select {{ r.title }}"></td>
+    <td>{% if r.poster %}<img class="thumb" src="{{ r.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
+    <td>{{ r.title }}<div class="ok">{% if r.requested_at %}<span class="badge">Requested in Seerr</span> &mdash; joins this list when it arrives{% else %}Not in your library yet &mdash; joins this list when it arrives{% endif %}</div></td>
+    <td>{{ r.year or "" }}</td>
+    {% else %}
     <td class="check"><input type="checkbox" name="item" value="{{ r.library_key }}|{{ r.rating_key }}" aria-label="Select {{ r.title or 'unavailable title' }}"></td>
     <td>{% if r.thumb %}<img class="thumb" src="/poster/{{ r.rating_key }}" alt="" loading="lazy">{% endif %}</td>
     {% if r.title %}
@@ -26,18 +35,9 @@
     {% else %}
     <td class="ok" colspan="2">No longer on the server</td>
     {% endif %}
+    {% endif %}
     <td class="ok">{{ r.library_title or "" }}</td>
-    <td class="ok">{{ links("show" if r.library_type == "show" else "movie", r.imdb_id, r.tmdb_id, r.tvdb_id) }}</td>
-  </tr>
-  {% endfor %}
-  {% for w in wanted %}
-  <tr>
-    <td class="check"><input type="checkbox" name="item" value="w:{{ w.id }}" aria-label="Select {{ w.title }}"></td>
-    <td>{% if w.poster %}<img class="thumb" src="{{ w.poster }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}</td>
-    <td>{{ w.title }}<div class="ok">{% if w.requested_at %}<span class="badge">Requested in Seerr</span> &mdash; joins this list when it arrives{% else %}Not in your library yet &mdash; joins this list when it arrives{% endif %}</div></td>
-    <td>{{ w.year or "" }}</td>
-    <td class="ok">{{ "TV shows" if w.kind == "show" else "Movies" }}</td>
-    <td class="ok">{{ links(w.kind, w.imdb_id, w.tmdb_id, w.tvdb_id) }}</td>
+    <td class="ok">{{ links("show" if r.kind == "show" else "movie", r.imdb_id, r.tmdb_id, r.tvdb_id) }}</td>
   </tr>
   {% endfor %}
 </table>
@@ -72,9 +72,9 @@
 </form>
 {% if pages > 1 %}
 <p class="row ok">
-  {% if page > 1 %}<a href="/lists/{{ lst.id }}?page={{ page - 1 }}{{ "&hide_sub=1" if hide_sub }}">Previous</a>{% endif %}
+  {% if page > 1 %}<a href="/lists/{{ lst.id }}?page={{ page - 1 }}{{ view|safe }}">Previous</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="/lists/{{ lst.id }}?page={{ page + 1 }}{{ "&hide_sub=1" if hide_sub }}">Next</a>{% endif %}
+  {% if page < pages %}<a href="/lists/{{ lst.id }}?page={{ page + 1 }}{{ view|safe }}">Next</a>{% endif %}
 </p>
 {% endif %}
 {% else %}
