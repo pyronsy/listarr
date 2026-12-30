@@ -20,7 +20,7 @@ BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 SYNC_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "0") or 0)
 PAGE_SIZE = 60
-VERSION = "2.13.0"
+VERSION = "2.13.1"
 TYPE_NAMES = {"movie": "Movies", "show": "TV shows", "artist": "Music", "photo": "Photos"}
 
 
@@ -29,7 +29,8 @@ def go(url: str):
 
 
 def render(request, name: str, **ctx):
-    return templates.TemplateResponse(request, name, {"version": VERSION, **ctx})
+    can_browse = any(l["type"] in sync.BROWSABLE for l in store.libraries())
+    return templates.TemplateResponse(request, name, {"version": VERSION, "can_browse": can_browse, **ctx})
 
 
 async def origin_check(request, call_next):
